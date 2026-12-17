@@ -19,16 +19,6 @@ auto themeTuple(const ThemeData& d)
         d.accent, d.accentFill, d.accentText, d.danger);
 }
 
-QColor opaquePageColor(const ThemeData& d)
-{
-    return QColor(blendOverOpaque(d.page, defaultPageBaseHex(d.dark)));
-}
-
-QColor opaqueLayerColor(const ThemeData& d)
-{
-    return QColor(blendOverOpaque(d.layer, opaquePageColor(d).name(QColor::HexArgb)));
-}
-
 } // namespace
 
 ThemeObject::ThemeObject(QObject* parent)
@@ -55,162 +45,145 @@ QColor ThemeObject::withAlpha(const QColor& color, qreal alpha) const
 
 QColor ThemeObject::surface() const
 {
-    if (!m_data.dark) {
-        return QColor(QStringLiteral("#FFFFFFFF"));
-    }
-    return blendColors(QColor(QStringLiteral("#FFFFFFFF")), opaqueLayerColor(m_data), 0.06);
+    return QColor(m_data.dark ? QStringLiteral("#FF1D2026") : QStringLiteral("#FFFAFBFD"));
 }
 
 QColor ThemeObject::sidebarBackground() const
 {
-    const QColor pageColor = opaquePageColor(m_data);
-    if (!m_data.dark) {
-        return blendColors(QColor(QStringLiteral("#FFEEF2F9")), pageColor, 0.82);
-    }
-    return blendColors(QColor(QStringLiteral("#FF151820")), pageColor, 0.78);
+    return QColor(m_data.dark ? QStringLiteral("#FF16181D") : QStringLiteral("#FFE4E7EC"));
 }
 
 QColor ThemeObject::cardSurface() const
 {
-    if (!m_data.dark) {
-        return QColor(QStringLiteral("#FFF8FAFE"));
-    }
-    return blendColors(QColor(QStringLiteral("#FF242834")), opaqueLayerColor(m_data), 0.72);
+    return QColor(m_data.dark ? QStringLiteral("#FF262A32") : QStringLiteral("#FFF0F2F6"));
+}
+
+QColor ThemeObject::insetSurface() const
+{
+    return QColor(m_data.dark ? QStringLiteral("#FF303540") : QStringLiteral("#FFE5E8EE"));
+}
+
+QColor ThemeObject::hairline() const
+{
+    return QColor(m_data.dark ? QStringLiteral("#14FFFFFF") : QStringLiteral("#17181B20"));
+}
+
+QColor ThemeObject::accentSoft() const
+{
+    return QColor(m_data.dark ? QStringLiteral("#294E8CFF") : QStringLiteral("#1C1D68F5"));
+}
+
+QColor ThemeObject::cardShadow() const
+{
+    return QColor(m_data.dark ? QStringLiteral("#38000000") : QStringLiteral("#100F172A"));
+}
+
+QColor ThemeObject::delayGood() const
+{
+    return QColor(m_data.dark ? QStringLiteral("#FF22C55E") : QStringLiteral("#FF16A34A"));
+}
+
+QColor ThemeObject::delayWarn() const
+{
+    return QColor(m_data.dark ? QStringLiteral("#FFF59E0B") : QStringLiteral("#FFD97706"));
+}
+
+QColor ThemeObject::delayBad() const
+{
+    return QColor(m_data.dark ? QStringLiteral("#FFF87171") : QStringLiteral("#FFDC2626"));
 }
 
 QColor ThemeObject::softBorder() const
 {
-    const QColor pageColor = opaquePageColor(m_data);
-    if (!m_data.dark) {
-        return blendColors(QColor(QStringLiteral("#FF0F172A")), pageColor, 0.09);
-    }
-    return blendColors(QColor(QStringLiteral("#FFFFFFFF")), pageColor, 0.11);
+    return hairline();
 }
 
 QColor ThemeObject::tonalContainer() const
 {
-    if (!m_data.dark) {
-        return blendColors(accent(), QColor(QStringLiteral("#FFE8F0FE")), 0.12);
-    }
-    const QColor warmCharcoal = blendColors(
-        QColor(QStringLiteral("#FF2A2622")),
-        opaqueLayerColor(m_data),
-        0.58);
-    return blendColors(accent(), warmCharcoal, 0.12);
+    return QColor(m_data.dark ? QStringLiteral("#FF1D2026") : QStringLiteral("#FFFAFBFD"));
 }
 
 QColor ThemeObject::tonalBlob() const
 {
     if (!m_data.dark) {
-        return blendColors(accent(), QColor(QStringLiteral("#FFDBEAFE")), 0.18);
+        return QColor(QStringLiteral("#1A1D68F5"));
     }
-    const QColor baseTint = blendColors(accent(), tonalContainer(), 0.24);
-    return blendColors(QColor(QStringLiteral("#FFD97706")), baseTint, 0.16);
+    return QColor(QStringLiteral("#244E8CFF"));
 }
 
 QColor ThemeObject::navActiveBg() const
 {
-    if (!m_data.dark) {
-        return blendColors(accent(), QColor(QStringLiteral("#FFE2ECFE")), 0.18);
-    }
-    return blendColors(accent(), sidebarBackground(), 0.22);
+    return hover();
 }
 
 QColor ThemeObject::successBg() const
 {
-    if (!m_data.dark) {
-        return QColor(QStringLiteral("#FFECFDF5"));
-    }
-    return blendColors(QColor(QStringLiteral("#FF10B981")), opaqueLayerColor(m_data), 0.18);
+    return QColor(m_data.dark ? QStringLiteral("#2422C55E") : QStringLiteral("#1A16A34A"));
 }
 
 QColor ThemeObject::successBorder() const
 {
-    if (!m_data.dark) {
-        return QColor(QStringLiteral("#FFA7F3D0"));
-    }
-    return blendColors(QColor(QStringLiteral("#FF34D399")), opaqueLayerColor(m_data), 0.44);
+    return QColor(m_data.dark ? QStringLiteral("#4D22C55E") : QStringLiteral("#3D16A34A"));
 }
 
 QColor ThemeObject::successText() const
 {
-    return QColor(m_data.dark ? QStringLiteral("#FF6EE7B7") : QStringLiteral("#FF047857"));
+    return delayGood();
 }
 
 QColor ThemeObject::warningBg() const
 {
-    if (!m_data.dark) {
-        return QColor(QStringLiteral("#FFFEF3C7"));
-    }
-    return blendColors(QColor(QStringLiteral("#FFF59E0B")), opaqueLayerColor(m_data), 0.20);
+    return QColor(m_data.dark ? QStringLiteral("#24F59E0B") : QStringLiteral("#1AD97706"));
 }
 
 QColor ThemeObject::warningBorder() const
 {
-    if (!m_data.dark) {
-        return QColor(QStringLiteral("#FFF59E0B"));
-    }
-    return blendColors(QColor(QStringLiteral("#FFFBBF24")), opaqueLayerColor(m_data), 0.48);
+    return QColor(m_data.dark ? QStringLiteral("#4DF59E0B") : QStringLiteral("#3DD97706"));
 }
 
 QColor ThemeObject::warningText() const
 {
-    return QColor(m_data.dark ? QStringLiteral("#FFFCD34D") : QStringLiteral("#FF92400E"));
+    return delayWarn();
 }
 
 QColor ThemeObject::infoBg() const
 {
-    if (!m_data.dark) {
-        return QColor(QStringLiteral("#FFDBEAFE"));
-    }
-    return blendColors(accent(), opaqueLayerColor(m_data), 0.20);
+    return accentSoft();
 }
 
 QColor ThemeObject::infoBorder() const
 {
-    if (!m_data.dark) {
-        return QColor(QStringLiteral("#FF93C5FD"));
-    }
-    return blendColors(accent(), opaqueLayerColor(m_data), 0.46);
+    return QColor(m_data.dark ? QStringLiteral("#4D4E8CFF") : QStringLiteral("#3D1D68F5"));
 }
 
 QColor ThemeObject::infoText() const
 {
-    return QColor(m_data.dark ? QStringLiteral("#FF93C5FD") : QStringLiteral("#FF1E40AF"));
+    return accent();
 }
 
 QColor ThemeObject::activeCardBg() const
 {
-    if (!m_data.dark) {
-        return blendColors(accent(), QColor(QStringLiteral("#FFFFFFFF")), 0.05);
-    }
-    return blendColors(accent(), surface(), 0.12);
+    return surface();
 }
 
 QColor ThemeObject::activeCardBorder() const
 {
-    if (!m_data.dark) {
-        return blendColors(accent(), QColor(QStringLiteral("#FF2563EB")), 0.50);
-    }
-    return blendColors(accent(), surface(), 0.80);
+    return accent();
 }
 
 QColor ThemeObject::badgeNeutralBg() const
 {
-    if (!m_data.dark) {
-        return QColor(QStringLiteral("#FFF1F5F9"));
-    }
-    return blendColors(QColor(QStringLiteral("#FFFFFFFF")), surface(), 0.09);
+    return cardSurface();
 }
 
 QColor ThemeObject::badgeNeutralText() const
 {
-    return QColor(m_data.dark ? QStringLiteral("#FFCBD5E1") : QStringLiteral("#FF475569"));
+    return subtext();
 }
 
 QColor ThemeObject::chartUpload() const
 {
-    return QColor(m_data.dark ? QStringLiteral("#FF38BDF8") : QStringLiteral("#FF0284C7"));
+    return QColor(m_data.dark ? QStringLiteral("#FF4E8CFF") : QStringLiteral("#FF1D68F5"));
 }
 
 QColor ThemeObject::chartDownload() const

@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cwchar>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -159,6 +160,56 @@ HANDLE createKillOnCloseJob()
     return hJob;
 }
 
+std::vector<wchar_t> buildChildEnvBlock(int goMemLimitMiB)
+{
+    if (goMemLimitMiB <= 0) {
+        return {};
+    }
+
+    LPWCH rawEnv = ::GetEnvironmentStringsW();
+    std::vector<std::wstring> entries;
+    if (rawEnv) {
+        for (const wchar_t* p = rawEnv; *p != L'\0'; ) {
+            const std::wstring item(p);
+            p += item.size() + 1;
+            const std::size_t eq = item.find(L'=');
+            if (eq != std::wstring::npos && eq > 0) {
+                const QString key = QString::fromStdWString(item.substr(0, eq));
+                if (key.compare(QLatin1String("GOMEMLIMIT"), Qt::CaseInsensitive) == 0
+                    || key.compare(QLatin1String("GOGC"), Qt::CaseInsensitive) == 0) {
+                    continue;
+                }
+            }
+            entries.push_back(item);
+        }
+        ::FreeEnvironmentStringsW(rawEnv);
+    }
+
+    entries.push_back(QStringLiteral("GOMEMLIMIT=%1MiB").arg(goMemLimitMiB).toStdWString());
+    entries.push_back(std::wstring(L"GOGC=50"));
+
+    std::sort(entries.begin(), entries.end(), [](const std::wstring& a, const std::wstring& b) {
+        const std::size_t eqA = a.find(L'=', a.empty() ? 0 : (a[0] == L'=' ? 1 : 0));
+        const std::size_t eqB = b.find(L'=', b.empty() ? 0 : (b[0] == L'=' ? 1 : 0));
+        const std::wstring keyA = (eqA == std::wstring::npos) ? a : a.substr(0, eqA);
+        const std::wstring keyB = (eqB == std::wstring::npos) ? b : b.substr(0, eqB);
+        return ::_wcsicmp(keyA.c_str(), keyB.c_str()) < 0;
+    });
+
+    std::vector<wchar_t> block;
+    std::size_t totalChars = 1;
+    for (const std::wstring& entry : entries) {
+        totalChars += entry.size() + 1;
+    }
+    block.reserve(totalChars);
+    for (const std::wstring& entry : entries) {
+        block.insert(block.end(), entry.begin(), entry.end());
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    return block;
+}
+
 bool spawnWithCapturedPipe(
     const QString& exePath,
     const QStringList& args,
@@ -166,7 +217,8 @@ bool spawnWithCapturedPipe(
     bool startSuspended,
     PROCESS_INFORMATION* outPi,
     HANDLE* outPipeRead,
-    QString* outError)
+    QString* outError,
+    const std::vector<wchar_t>* envBlock = nullptr)
 {
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
@@ -250,6 +302,12 @@ bool spawnWithCapturedPipe(
         siEx.StartupInfo.cb = sizeof(STARTUPINFOW);
     }
 
+    LPVOID envPtr = nullptr;
+    if (envBlock && !envBlock->empty()) {
+        flags |= CREATE_UNICODE_ENVIRONMENT;
+        envPtr = const_cast<wchar_t*>(envBlock->data());
+    }
+
     PROCESS_INFORMATION pi{};
     const BOOL ok = ::CreateProcessW(
         nullptr,
@@ -258,7 +316,7 @@ bool spawnWithCapturedPipe(
         nullptr,
         TRUE,
         flags,
-        nullptr,
+        envPtr,
         workDirPtr,
         &siEx.StartupInfo,
         &pi);
@@ -561,7 +619,7 @@ QString MihomoProcess::queryCoreVersion() const
     return {};
 }
 
-bool MihomoProcess::start(const QString& workDir, const QString& configPath, QString* outError)
+bool MihomoProcess::start(const QString& workDir, const QString& configPath, QString* outError, int goMemLimitMiB)
 {
     stop();
 
@@ -599,10 +657,20 @@ bool MihomoProcess::start(const QString& workDir, const QString& configPath, QSt
         QDir::toNativeSeparators(configPath)
     };
 
+    const std::vector<wchar_t> envBlock = buildChildEnvBlock(goMemLimitMiB);
+
     PROCESS_INFORMATION pi{};
     HANDLE pipeRead = nullptr;
     QString launchError;
-    if (!spawnWithCapturedPipe(exe, args, workDir, true, &pi, &pipeRead, &launchError)) {
+    if (!spawnWithCapturedPipe(
+            exe,
+            args,
+            workDir,
+            true,
+            &pi,
+            &pipeRead,
+            &launchError,
+            envBlock.empty() ? nullptr : &envBlock)) {
         {
             std::lock_guard<std::mutex> lock(m_impl->mutex);
             m_impl->lastError = launchError;

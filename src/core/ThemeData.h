@@ -11,7 +11,7 @@ namespace mh {
 
 inline QString defaultPageBaseHex(bool dark)
 {
-    return dark ? QStringLiteral("#FF14161B") : QStringLiteral("#FFF5F7FB");
+    return dark ? QStringLiteral("#FF111317") : QStringLiteral("#FFECEEF2");
 }
 
 inline QString formatOpaqueHex(const QColor& color)
@@ -54,51 +54,51 @@ struct ThemeData {
     bool rounded = true;
     bool rememberWindowSize = true;
     QString locale = QStringLiteral("zh");
-    double cardRadius = 14.0;
-    double controlRadius = 8.0;
-    QString background = QStringLiteral("#FF14161B");
-    QString layer = QStringLiteral("#FF1D2027");
-    QString page = QStringLiteral("#FF161920");
-    QString windowEdge = QStringLiteral("#FF2E3340");
-    QString divider = QStringLiteral("#FF2A2E38");
-    QString text = QStringLiteral("#FFF1F3F9");
-    QString subtext = QStringLiteral("#FFA1A8B8");
-    QString faint = QStringLiteral("#FF6E768A");
-    QString hover = QStringLiteral("#FF272B36");
-    QString pressed = QStringLiteral("#FF313746");
-    QString control = QStringLiteral("#FF222630");
-    QString controlHover = QStringLiteral("#FF2C313F");
-    QString controlBorder = QStringLiteral("#FF383E4F");
-    QString inputFocused = QStringLiteral("#FF38BDF8");
-    QString menuBackground = QStringLiteral("#FF1F232C");
-    QString menuHover = QStringLiteral("#FF2D3342");
-    QString accent = QStringLiteral("#FF38BDF8");
-    QString accentFill = QStringLiteral("#FF2563EB");
+    double cardRadius = 20.0;
+    double controlRadius = 10.0;
+    QString background = QStringLiteral("#FF111317");
+    QString layer = QStringLiteral("#FF1D2026");
+    QString page = QStringLiteral("#FF111317");
+    QString windowEdge = QStringLiteral("#FF2A2E37");
+    QString divider = QStringLiteral("#14FFFFFF");
+    QString text = QStringLiteral("#FFECEFF4");
+    QString subtext = QStringLiteral("#FF939AA6");
+    QString faint = QStringLiteral("#FF68707D");
+    QString hover = QStringLiteral("#0DFFFFFF");
+    QString pressed = QStringLiteral("#1AFFFFFF");
+    QString control = QStringLiteral("#FF262A32");
+    QString controlHover = QStringLiteral("#FF303540");
+    QString controlBorder = QStringLiteral("#14FFFFFF");
+    QString inputFocused = QStringLiteral("#FF4E8CFF");
+    QString menuBackground = QStringLiteral("#FF1D2026");
+    QString menuHover = QStringLiteral("#0DFFFFFF");
+    QString accent = QStringLiteral("#FF4E8CFF");
+    QString accentFill = QStringLiteral("#FF4E8CFF");
     QString accentText = QStringLiteral("#FFFFFFFF");
-    QString danger = QStringLiteral("#FFEF4444");
+    QString danger = QStringLiteral("#FFF87171");
 
     static ThemeData lightDefaults()
     {
         ThemeData t;
         t.dark = false;
-        t.background = QStringLiteral("#FFF3F6FB");
-        t.layer = QStringLiteral("#FFFFFFFF");
-        t.page = QStringLiteral("#FFF5F7FB");
-        t.windowEdge = QStringLiteral("#FFD6DCE8");
-        t.divider = QStringLiteral("#FFE4E9F2");
-        t.text = QStringLiteral("#FF181C24");
-        t.subtext = QStringLiteral("#FF5A6375");
-        t.faint = QStringLiteral("#FF8A93A6");
-        t.hover = QStringLiteral("#FFEBF0F8");
-        t.pressed = QStringLiteral("#FFDFE6F2");
-        t.control = QStringLiteral("#FFFFFFFF");
-        t.controlHover = QStringLiteral("#FFF0F4FA");
-        t.controlBorder = QStringLiteral("#FFD3DBE8");
-        t.inputFocused = QStringLiteral("#FF2563EB");
-        t.menuBackground = QStringLiteral("#FFFFFFFF");
-        t.menuHover = QStringLiteral("#FFEDF2FA");
-        t.accent = QStringLiteral("#FF2563EB");
-        t.accentFill = QStringLiteral("#FF1D4ED8");
+        t.background = QStringLiteral("#FFECEEF2");
+        t.layer = QStringLiteral("#FFFAFBFD");
+        t.page = QStringLiteral("#FFECEEF2");
+        t.windowEdge = QStringLiteral("#FFD5D9E2");
+        t.divider = QStringLiteral("#17181B20");
+        t.text = QStringLiteral("#FF181B20");
+        t.subtext = QStringLiteral("#FF636B78");
+        t.faint = QStringLiteral("#FF8C94A2");
+        t.hover = QStringLiteral("#0C181B20");
+        t.pressed = QStringLiteral("#16181B20");
+        t.control = QStringLiteral("#FFF0F2F6");
+        t.controlHover = QStringLiteral("#FFE5E8EE");
+        t.controlBorder = QStringLiteral("#17181B20");
+        t.inputFocused = QStringLiteral("#FF1D68F5");
+        t.menuBackground = QStringLiteral("#FFFAFBFD");
+        t.menuHover = QStringLiteral("#0C181B20");
+        t.accent = QStringLiteral("#FF1D68F5");
+        t.accentFill = QStringLiteral("#FF1D68F5");
         t.accentText = QStringLiteral("#FFFFFFFF");
         t.danger = QStringLiteral("#FFDC2626");
         return t;
@@ -128,63 +128,8 @@ struct ThemeData {
             }
         } else {
             t.rounded = look.value(QStringLiteral("rounded")).toBool(true);
-            t.cardRadius = t.rounded ? std::max(10.0, look.value(QStringLiteral("cardRadius")).toDouble(12.0)) : 0.0;
-            t.controlRadius = t.rounded ? std::max(6.0, look.value(QStringLiteral("controlRadius")).toDouble(8.0)) : 0.0;
-            auto pick = [&](const char* key, QString& dst) {
-                const QString v = look.value(QLatin1String(key)).toString();
-                if (v.startsWith(u'#') && (v.size() == 7 || v.size() == 9) && QColor(v).isValid()) {
-                    dst = v;
-                }
-            };
-            pick("background", t.background);
-            pick("layer", t.layer);
-            pick("page", t.page);
-            pick("windowEdge", t.windowEdge);
-            pick("divider", t.divider);
-            pick("text", t.text);
-            pick("subtext", t.subtext);
-            pick("faint", t.faint);
-            pick("hover", t.hover);
-            pick("pressed", t.pressed);
-            pick("control", t.control);
-            pick("controlHover", t.controlHover);
-            pick("controlBorder", t.controlBorder);
-            pick("inputFocused", t.inputFocused);
-            pick("menuBackground", t.menuBackground);
-            pick("menuHover", t.menuHover);
-            pick("accent", t.accent);
-            pick("accentFill", t.accentFill);
-            pick("accentText", t.accentText);
-            pick("danger", t.danger);
-        }
-
-        t.page = blendOverOpaque(t.page, defaultPageBaseHex(t.dark));
-        t.background = blendOverOpaque(t.background, t.page);
-        t.layer = blendOverOpaque(t.layer, t.page);
-        t.menuBackground = blendOverOpaque(t.menuBackground, t.layer);
-        t.control = blendOverOpaque(t.control, t.layer);
-        t.windowEdge = blendOverOpaque(t.windowEdge, t.page);
-        t.divider = blendOverOpaque(t.divider, t.page);
-        t.controlBorder = blendOverOpaque(t.controlBorder, t.page);
-        t.hover = blendOverOpaque(t.hover, t.page);
-        t.pressed = blendOverOpaque(t.pressed, t.page);
-        t.controlHover = blendOverOpaque(t.controlHover, t.layer);
-        t.menuHover = blendOverOpaque(t.menuHover, t.menuBackground);
-        if (!t.dark) {
-            const QColor pageColor(t.page);
-            auto softenIntoPage = [&](QString& hex, int minLightness, double weight) {
-                const QColor c(hex);
-                if (c.isValid() && c.lightness() < minLightness) {
-                    hex = formatOpaqueHex(blendColors(c, pageColor, weight));
-                }
-            };
-            softenIntoPage(t.windowEdge, 150, 0.22);
-            softenIntoPage(t.divider, 190, 0.10);
-            softenIntoPage(t.controlBorder, 150, 0.22);
-            softenIntoPage(t.hover, 210, 0.08);
-            softenIntoPage(t.pressed, 195, 0.14);
-            softenIntoPage(t.controlHover, 215, 0.07);
-            softenIntoPage(t.menuHover, 210, 0.08);
+            t.cardRadius = t.rounded ? std::max(16.0, look.value(QStringLiteral("cardRadius")).toDouble(20.0)) : 0.0;
+            t.controlRadius = t.rounded ? std::max(8.0, look.value(QStringLiteral("controlRadius")).toDouble(10.0)) : 0.0;
         }
         return t;
     }

@@ -37,6 +37,11 @@ struct ConnectionsSnapshotResult {
 
 class MihomoApiClient {
 public:
+    MihomoApiClient() = default;
+    ~MihomoApiClient();
+    MihomoApiClient(const MihomoApiClient&) = delete;
+    MihomoApiClient& operator=(const MihomoApiClient&) = delete;
+
     void configure(const QString& host, int port, const QString& secret);
     QString host() const;
     int port() const;
@@ -70,8 +75,10 @@ private:
         QString secret;
     };
     EndpointSnapshot snapshotEndpoint() const;
+    void* ensureDirectSession() const;
 
     mutable std::mutex m_mutex;
+    mutable void* m_directSession = nullptr;
     QString m_host = QStringLiteral("127.0.0.1");
     int m_port = 19090;
     QString m_secret;

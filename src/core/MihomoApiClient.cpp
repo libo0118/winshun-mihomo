@@ -22,7 +22,10 @@
 
 #include <algorithm>
 #include <string>
+#include <type_traits>
 #include <vector>
+
+static_assert(std::is_same_v<HINTERNET, void*>, "HINTERNET must be void*");
 
 namespace mh {
 namespace {
@@ -45,7 +48,7 @@ struct WinHttpHandle {
 struct HttpRequestOptions {
     QString method = QStringLiteral("GET");
     QString url;
-    QString userAgent = QStringLiteral("WinShun-Mihomo/0.1.1");
+    QString userAgent = QStringLiteral("WinShun-Mihomo/0.2.0");
     QString bearerToken;
     QString proxyServer;
     bool bypassProxy = false;
@@ -135,7 +138,7 @@ QString normalizeWinHttpProxy(const QString& rawProxy)
     return p.trimmed();
 }
 
-HttpResponse winhttpRequest(const HttpRequestOptions& opts)
+HttpResponse winhttpRequest(const HttpRequestOptions& opts, HINTERNET sharedDirectSession = nullptr)
 {
     HttpResponse resp;
     const std::wstring urlW = opts.url.trimmed().toStdWString();
@@ -173,20 +176,24 @@ HttpResponse winhttpRequest(const HttpRequestOptions& opts)
     }
 
     const std::wstring uaW = opts.userAgent.toStdWString();
-    WinHttpHandle hSession;
+    WinHttpHandle ownedSession;
+    HINTERNET activeSession = nullptr;
 
-    if (opts.bypassProxy) {
-        hSession.h = ::WinHttpOpen(
+    if (opts.bypassProxy && sharedDirectSession != nullptr) {
+        activeSession = sharedDirectSession;
+    } else if (opts.bypassProxy) {
+        ownedSession.h = ::WinHttpOpen(
             uaW.c_str(),
             WINHTTP_ACCESS_TYPE_NO_PROXY,
             WINHTTP_NO_PROXY_NAME,
             WINHTTP_NO_PROXY_BYPASS,
             0);
+        activeSession = ownedSession.h;
     } else {
         const QString proxyStr = normalizeWinHttpProxy(opts.proxyServer);
         if (!proxyStr.isEmpty()) {
             const std::wstring proxyW = proxyStr.toStdWString();
-            hSession.h = ::WinHttpOpen(
+            ownedSession.h = ::WinHttpOpen(
                 uaW.c_str(),
                 WINHTTP_ACCESS_TYPE_NAMED_PROXY,
                 proxyW.c_str(),
@@ -194,15 +201,15 @@ HttpResponse winhttpRequest(const HttpRequestOptions& opts)
                 0);
         } else {
 #ifdef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
-            hSession.h = ::WinHttpOpen(
+            ownedSession.h = ::WinHttpOpen(
                 uaW.c_str(),
                 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 WINHTTP_NO_PROXY_NAME,
                 WINHTTP_NO_PROXY_BYPASS,
                 0);
 #endif
-            if (!hSession) {
-                hSession.h = ::WinHttpOpen(
+            if (!ownedSession) {
+                ownedSession.h = ::WinHttpOpen(
                     uaW.c_str(),
                     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                     WINHTTP_NO_PROXY_NAME,
@@ -210,24 +217,20 @@ HttpResponse winhttpRequest(const HttpRequestOptions& opts)
                     0);
             }
         }
+        activeSession = ownedSession.h;
     }
 
-    if (!hSession) {
+    if (!activeSession) {
         resp.error = formatWinHttpError(::GetLastError());
         return resp;
     }
 
     const int timeoutMs = std::clamp(opts.timeoutMs, 200, 120000);
-    ::WinHttpSetTimeouts(hSession.h, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
-
-#ifdef WINHTTP_OPTION_DECOMPRESSION
-    if (!opts.firstLineOnly && opts.method.compare(QLatin1String("HEAD"), Qt::CaseInsensitive) != 0) {
-        DWORD decompFlags = WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE;
-        ::WinHttpSetOption(hSession.h, WINHTTP_OPTION_DECOMPRESSION, &decompFlags, sizeof(decompFlags));
+    if (ownedSession) {
+        ::WinHttpSetTimeouts(ownedSession.h, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
     }
-#endif
 
-    WinHttpHandle hConnect(::WinHttpConnect(hSession.h, hostW.c_str(), uc.nPort, 0));
+    WinHttpHandle hConnect(::WinHttpConnect(activeSession, hostW.c_str(), uc.nPort, 0));
     if (!hConnect) {
         resp.error = formatWinHttpError(::GetLastError());
         return resp;
@@ -247,6 +250,15 @@ HttpResponse winhttpRequest(const HttpRequestOptions& opts)
         resp.error = formatWinHttpError(::GetLastError());
         return resp;
     }
+
+    ::WinHttpSetTimeouts(hRequest.h, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+
+#ifdef WINHTTP_OPTION_DECOMPRESSION
+    if (!opts.firstLineOnly && opts.method.compare(QLatin1String("HEAD"), Qt::CaseInsensitive) != 0) {
+        DWORD decompFlags = WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE;
+        ::WinHttpSetOption(hRequest.h, WINHTTP_OPTION_DECOMPRESSION, &decompFlags, sizeof(decompFlags));
+    }
+#endif
 
     DWORD redirectPolicy = opts.followRedirects
         ? WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS
@@ -488,6 +500,15 @@ QString makeApiUrl(const QString& host, int port, const QString& pathAndQuery)
 
 } // namespace
 
+MihomoApiClient::~MihomoApiClient()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_directSession) {
+        ::WinHttpCloseHandle(m_directSession);
+        m_directSession = nullptr;
+    }
+}
+
 void MihomoApiClient::configure(const QString& host, int port, const QString& secret)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -514,6 +535,23 @@ MihomoApiClient::EndpointSnapshot MihomoApiClient::snapshotEndpoint() const
     return EndpointSnapshot{m_host, m_port, m_secret};
 }
 
+void* MihomoApiClient::ensureDirectSession() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_directSession) {
+        m_directSession = ::WinHttpOpen(
+            L"WinShun-Mihomo/0.2.0",
+            WINHTTP_ACCESS_TYPE_NO_PROXY,
+            WINHTTP_NO_PROXY_NAME,
+            WINHTTP_NO_PROXY_BYPASS,
+            0);
+        if (m_directSession) {
+            ::WinHttpSetTimeouts(m_directSession, 5000, 5000, 5000, 5000);
+        }
+    }
+    return m_directSession;
+}
+
 bool MihomoApiClient::getVersion(QString* outVersion, QString* outError) const
 {
     const EndpointSnapshot ep = snapshotEndpoint();
@@ -524,7 +562,7 @@ bool MihomoApiClient::getVersion(QString* outVersion, QString* outError) const
     opts.bypassProxy = true;
     opts.timeoutMs = 2500;
 
-    const HttpResponse resp = winhttpRequest(opts);
+    const HttpResponse resp = winhttpRequest(opts, static_cast<HINTERNET>(ensureDirectSession()));
     if (!resp.ok) {
         if (outError) {
             *outError = resp.error;
@@ -571,7 +609,7 @@ bool MihomoApiClient::getMode(QString* outMode, QString* outError) const
     opts.bypassProxy = true;
     opts.timeoutMs = 3000;
 
-    const HttpResponse resp = winhttpRequest(opts);
+    const HttpResponse resp = winhttpRequest(opts, static_cast<HINTERNET>(ensureDirectSession()));
     if (!resp.ok) {
         if (outError) {
             *outError = resp.error;
@@ -617,7 +655,7 @@ bool MihomoApiClient::patchConfig(const QJsonObject& patch, QString* outError) c
     opts.body = QJsonDocument(patch).toJson(QJsonDocument::Compact);
     opts.timeoutMs = 4000;
 
-    const HttpResponse resp = winhttpRequest(opts);
+    const HttpResponse resp = winhttpRequest(opts, static_cast<HINTERNET>(ensureDirectSession()));
     if (!resp.ok) {
         if (outError) {
             *outError = resp.error;
@@ -641,7 +679,7 @@ bool MihomoApiClient::getTrafficOnce(quint64* outUpPerSec, quint64* outDownPerSe
     opts.timeoutMs = 1800;
     opts.firstLineOnly = true;
 
-    const HttpResponse resp = winhttpRequest(opts);
+    const HttpResponse resp = winhttpRequest(opts, static_cast<HINTERNET>(ensureDirectSession()));
     if (!resp.ok) {
         if (outError) {
             *outError = resp.error;
@@ -694,7 +732,7 @@ ProxySnapshotResult MihomoApiClient::getProxies() const
     opts.bypassProxy = true;
     opts.timeoutMs = 4000;
 
-    const HttpResponse resp = winhttpRequest(opts);
+    const HttpResponse resp = winhttpRequest(opts, static_cast<HINTERNET>(ensureDirectSession()));
     result.statusCode = resp.statusCode;
     if (!resp.ok) {
         result.error = resp.error;
@@ -814,7 +852,7 @@ bool MihomoApiClient::selectProxy(const QString& groupName, const QString& nodeN
     opts.body = QJsonDocument(QJsonObject{{QStringLiteral("name"), nodeName}}).toJson(QJsonDocument::Compact);
     opts.timeoutMs = 4000;
 
-    const HttpResponse resp = winhttpRequest(opts);
+    const HttpResponse resp = winhttpRequest(opts, static_cast<HINTERNET>(ensureDirectSession()));
     if (!resp.ok) {
         if (outError) {
             *outError = resp.error;
@@ -858,7 +896,7 @@ int MihomoApiClient::testProxyDelay(
     opts.bypassProxy = true;
     opts.timeoutMs = effectiveTimeout + 2500;
 
-    const HttpResponse resp = winhttpRequest(opts);
+    const HttpResponse resp = winhttpRequest(opts, static_cast<HINTERNET>(ensureDirectSession()));
     if (!resp.ok) {
         if (outError) {
             *outError = resp.error;
@@ -914,7 +952,7 @@ QMap<QString, int> MihomoApiClient::testGroupDelay(
     opts.bypassProxy = true;
     opts.timeoutMs = effectiveTimeout + 4000;
 
-    const HttpResponse resp = winhttpRequest(opts);
+    const HttpResponse resp = winhttpRequest(opts, static_cast<HINTERNET>(ensureDirectSession()));
     if (!resp.ok) {
         if (outError) {
             *outError = resp.error;
@@ -955,7 +993,7 @@ ConnectionsSnapshotResult MihomoApiClient::getConnections() const
     opts.bypassProxy = true;
     opts.timeoutMs = 4000;
 
-    const HttpResponse resp = winhttpRequest(opts);
+    const HttpResponse resp = winhttpRequest(opts, static_cast<HINTERNET>(ensureDirectSession()));
     result.statusCode = resp.statusCode;
     if (!resp.ok) {
         result.error = resp.error;
@@ -1048,7 +1086,7 @@ bool MihomoApiClient::closeAllConnections(QString* outError) const
     opts.bypassProxy = true;
     opts.timeoutMs = 4000;
 
-    const HttpResponse resp = winhttpRequest(opts);
+    const HttpResponse resp = winhttpRequest(opts, static_cast<HINTERNET>(ensureDirectSession()));
     if (!resp.ok) {
         if (outError) {
             *outError = resp.error;
@@ -1078,7 +1116,7 @@ bool MihomoApiClient::closeConnection(const QString& connId, QString* outError) 
     opts.bypassProxy = true;
     opts.timeoutMs = 4000;
 
-    const HttpResponse resp = winhttpRequest(opts);
+    const HttpResponse resp = winhttpRequest(opts, static_cast<HINTERNET>(ensureDirectSession()));
     if (!resp.ok) {
         if (outError) {
             *outError = resp.error;

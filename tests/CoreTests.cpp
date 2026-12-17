@@ -302,6 +302,8 @@ void testYamlGenerationAndMerging()
     MH_ASSERT(l2Yaml.contains(QStringLiteral("127.0.0.1:19090")));
     MH_ASSERT(l2Yaml.contains(QStringLiteral("secret")));
     MH_ASSERT(l2Yaml.contains(QStringLiteral("mh-secret-xyz")));
+    MH_ASSERT(l2Yaml.contains(QStringLiteral("geodata-loader: memconservative")));
+    MH_ASSERT(l2Yaml.contains(QStringLiteral("store-fake-ip: false")));
     MH_ASSERT(l2Yaml.contains(QStringLiteral("tun:")));
     MH_ASSERT(l2Yaml.contains(QStringLiteral("192.168.10.252")));
     MH_ASSERT(l2Yaml.contains(QStringLiteral("EasyTierPlugin.exe")));
@@ -312,6 +314,7 @@ void testYamlGenerationAndMerging()
 socks-port: 7891
 allow-lan: true
 mode: global
+ipv6: true
 external-controller: 0.0.0.0:9090
 
 proxies:
@@ -351,6 +354,12 @@ rules:
     MH_ASSERT(merged.contains(QStringLiteral("127.0.0.1:19090")));
     MH_ASSERT(merged.contains(QStringLiteral("secret")));
     MH_ASSERT(merged.contains(QStringLiteral("mh-secret-xyz")));
+    MH_ASSERT(merged.contains(QStringLiteral("unified-delay: true")));
+    MH_ASSERT(merged.contains(QStringLiteral("tcp-concurrent: true")));
+    MH_ASSERT(merged.contains(QStringLiteral("ipv6: false")));
+    MH_ASSERT(!merged.contains(QStringLiteral("ipv6: true")));
+    MH_ASSERT(merged.contains(QStringLiteral("geodata-loader: memconservative")));
+    MH_ASSERT(merged.contains(QStringLiteral("store-fake-ip: false")));
     MH_ASSERT(merged.contains(QStringLiteral("tun:")));
     MH_ASSERT(merged.contains(QStringLiteral("EasyTierPlugin.exe")));
     MH_ASSERT(merged.contains(QStringLiteral("10.66.66.0/24")));
@@ -360,6 +369,17 @@ rules:
     MH_ASSERT(merged.contains(QStringLiteral("JP-01")));
     MH_ASSERT(merged.contains(QStringLiteral("proxy-groups:")));
     MH_ASSERT(merged.contains(QStringLiteral("DOMAIN-SUFFIX,google.com,PROXY")));
+
+    mh::RuntimeConfigRequest l3CustomOverride = l3Req;
+    l3CustomOverride.customOverrideYaml = QStringLiteral("ipv6: true\nunified-delay: false\ngeodata-loader: standard\n");
+    const QString mergedCustom = mh::mergeL3RuntimeConfig(baseProfile, l3CustomOverride);
+    MH_ASSERT(mergedCustom.contains(QStringLiteral("ipv6: true")));
+    MH_ASSERT(!mergedCustom.contains(QStringLiteral("ipv6: false")));
+    MH_ASSERT(mergedCustom.contains(QStringLiteral("unified-delay: false")));
+    MH_ASSERT(!mergedCustom.contains(QStringLiteral("unified-delay: true")));
+    MH_ASSERT(mergedCustom.contains(QStringLiteral("tcp-concurrent: true")));
+    MH_ASSERT(mergedCustom.contains(QStringLiteral("geodata-loader: standard")));
+    MH_ASSERT(!mergedCustom.contains(QStringLiteral("geodata-loader: memconservative")));
 
     const QString tpl = mh::buildDefaultTemplateProfileYaml();
     MH_ASSERT(!tpl.trimmed().isEmpty());

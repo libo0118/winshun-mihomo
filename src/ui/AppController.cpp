@@ -48,9 +48,21 @@ namespace mh {
 namespace {
 
 constexpr int kHistoryCapacity = 30;
-constexpr int kVisiblePollIntervalMs = 1500;
-constexpr int kHiddenPollIntervalMs = 15000;
+constexpr int kVisiblePollIntervalMs = 2000;
 constexpr qint64 kSelfTransitionGuardMs = 3000;
+
+bool detectHardwareAccelerated()
+{
+    const QString backend = qEnvironmentVariable("QT_QUICK_BACKEND").trimmed();
+    if (backend.compare(QLatin1String("software"), Qt::CaseInsensitive) == 0) {
+        return false;
+    }
+    const QString qpa = qEnvironmentVariable("QT_QPA_PLATFORM").trimmed();
+    if (qpa.compare(QLatin1String("offscreen"), Qt::CaseInsensitive) == 0) {
+        return false;
+    }
+    return QGuiApplication::platformName().compare(QLatin1String("offscreen"), Qt::CaseInsensitive) != 0;
+}
 
 struct WorkerControllerState {
     AdaptiveSettings adaptive = AdaptiveSettings::defaults();
@@ -487,6 +499,7 @@ AppController::AppController(
     , m_protocol(protocol)
     , m_dataDir(std::move(dataDir))
     , m_standaloneMode(standaloneMode)
+    , m_hardwareAccelerated(detectHardwareAccelerated())
     , m_isElevated(isCurrentProcessElevated())
     , m_theme(new ThemeObject(this))
     , m_profileModel(new ProfileListModel(this))
@@ -541,16 +554,15 @@ AppController::AppController(
         }
     });
 
-    m_pollTimer->setInterval(kHiddenPollIntervalMs);
+    m_pollTimer->setInterval(kVisiblePollIntervalMs);
     connect(m_pollTimer, &QTimer::timeout, this, [this]() {
-        if (m_shuttingDown) {
+        if (m_shuttingDown || !m_window || !m_window->isVisible()) {
+            if (m_pollTimer && m_pollTimer->isActive()) {
+                m_pollTimer->stop();
+            }
             return;
         }
-        const bool visible = m_window && m_window->isVisible();
-        const bool needBackgroundPrefetch = (hasGatewaySource() && m_gatewayProxyGroups.isEmpty() && m_gatewayApiError.isEmpty());
-        if (visible || m_coreRunning || needBackgroundPrefetch) {
-            pollTelemetryAsync();
-        }
+        pollTelemetryAsync();
     });
 
     startWorker();
@@ -588,7 +600,6 @@ AppController::AppController(
         emit runtimeChanged();
         m_initialized = true;
         startShowTriggerWatch();
-        m_pollTimer->start();
         syncNetworkWatcherState();
 
         if (m_process.executableExists()) {
@@ -812,6 +823,58 @@ QVariantMap AppController::selectedProfileSummary() const
         {QStringLiteral("lastError"), target->lastError},
         {QStringLiteral("validUsage"), target->usage.valid},
     };
+}
+
+void AppController::setActiveTab(int tabIndex)
+{
+    const int clamped = qBound(0, tabIndex, 4);
+    if (m_activeTab == clamped) {
+        return;
+    }
+    if (m_dialogOpen) {
+        setDialogOpen(false);
+    }
+    m_activeTab = clamped;
+    emit activeTabChanged();
+
+    if (m_window && m_window->isVisible() && (clamped == 0 || clamped == 1 || clamped == 3)) {
+        if (clamped == 0 || clamped == 1) {
+            mutateWorkerState(this, [](WorkerControllerState& st) {
+                st.pollCounter = 0;
+            });
+        }
+        pollTelemetryAsync();
+    }
+}
+
+void AppController::setToolsSubpage(const QString& subpage)
+{
+    const QString norm = subpage.trimmed().toLower();
+    const QString clean = (norm == QLatin1String("adaptive")
+        || norm == QLatin1String("network")
+        || norm == QLatin1String("logs"))
+        ? norm
+        : QString();
+    if (m_toolsSubpage == clean) {
+        return;
+    }
+    m_toolsSubpage = clean;
+    emit toolsSubpageChanged();
+}
+
+void AppController::openPage(int tabIndex, const QString& subpage)
+{
+    const int clamped = qBound(0, tabIndex, 4);
+    if (clamped == 4) {
+        setToolsSubpage(subpage);
+    }
+    setActiveTab(clamped);
+    emit navigateTabRequested(m_activeTab);
+}
+
+void AppController::startLocalCoreNow()
+{
+    setAdaptiveOverride(QStringLiteral("force_local"));
 }
 
 void AppController::setConnectionFilter(const QString& filter)
@@ -1095,8 +1158,8 @@ void AppController::hideWindow()
     if (m_window) {
         m_window->hide();
     }
-    if (m_pollTimer) {
-        m_pollTimer->setInterval(kHiddenPollIntervalMs);
+    if (m_pollTimer && m_pollTimer->isActive()) {
+        m_pollTimer->stop();
     }
     if (!m_standaloneMode && !m_shuttingDown && m_uiReleaseTimer) {
         m_uiReleaseTimer->start();
@@ -1710,7 +1773,8 @@ void AppController::applyAdaptiveDecisionOnWorker(const AdaptiveDecision& next, 
                         m_process.stop();
                     }
                     QString startErr;
-                    if (m_process.start(snap.runtimeDir, configFilePath, &startErr)) {
+                    const int goMemLimitMiB = (targetKind == QLatin1String("l2_relay")) ? 25 : 40;
+                    if (m_process.start(snap.runtimeDir, configFilePath, &startErr, goMemLimitMiB)) {
                         m_api.configure(QStringLiteral("127.0.0.1"), snap.adaptive.apiPort, snap.controllerSecret);
                         coreNowRunning = true;
                         tunNowActive = next.needTun;
@@ -1843,6 +1907,7 @@ void AppController::pollTelemetryAsync()
     }
 
     const bool windowVisible = m_window && m_window->isVisible();
+    const int activeTab = m_activeTab;
     const GatewayEndpointInfo gw = resolveGatewayEndpoint(m_adaptive, m_decision, m_lastNetEnv);
     const QString viewSource = m_proxyViewSource;
     const QString activeConfigKind = m_activeRuntimeConfigKind;
@@ -1853,10 +1918,10 @@ void AppController::pollTelemetryAsync()
     mutateWorkerState(this, [&pollRound](WorkerControllerState& st) {
         pollRound = ++st.pollCounter;
     });
-    const bool periodicProxyTick = (pollRound % 3 == 1);
+    const bool periodicProxyTick = (pollRound % 5 == 1);
 
     const QPointer<AppController> self(this);
-    enqueueTask([this, self, windowVisible, gw, viewSource, activeConfigKind,
+    enqueueTask([this, self, windowVisible, activeTab, gw, viewSource, activeConfigKind,
                  localLiveEmpty, gwEmpty, periodicProxyTick]() {
         if (m_workerStop.load(std::memory_order_acquire)) {
             m_pollQueued.store(false, std::memory_order_release);
@@ -1884,10 +1949,12 @@ void AppController::pollTelemetryAsync()
         bool fetchedGwProxies = false;
         ProxySnapshotResult gwProxiesRes;
 
-        const bool shouldFetchLocalProxies = localIsL3 && (localLiveEmpty || (windowVisible && periodicProxyTick));
+        const bool onProxyTab = (activeTab == 0 || activeTab == 1);
+        const bool needConnections = windowVisible && (activeTab == 0 || activeTab == 3);
+        const bool shouldFetchLocalProxies = localIsL3 && (localLiveEmpty || (windowVisible && onProxyTab && periodicProxyTick));
         const bool shouldFetchGwProxies = gw.valid && (
             gwEmpty
-            || (windowVisible && periodicProxyTick && (!localIsL3 || viewSource == QLatin1String("gateway"))));
+            || (windowVisible && onProxyTab && periodicProxyTick && (!localIsL3 || viewSource == QLatin1String("gateway"))));
         const bool needInitialGroups = (localIsL3 && localLiveEmpty) || (gw.valid && gwEmpty);
 
         QString trafficSourceKey;
@@ -1899,19 +1966,19 @@ void AppController::pollTelemetryAsync()
                 fetchedLocalProxies = true;
                 localProxiesRes = m_api.getProxies();
             }
-            if (shouldFetchGwProxies || (!localIsL3 && windowVisible && gw.valid)) {
+            if (shouldFetchGwProxies || (!localIsL3 && windowVisible && onProxyTab && gw.valid)) {
                 MihomoApiClient sideApi;
                 sideApi.configure(gw.host, gw.apiPort, gw.apiSecret);
                 if (shouldFetchGwProxies) {
                     fetchedGwProxies = true;
                     gwProxiesRes = sideApi.getProxies();
                 }
-                if (!localIsL3 && windowVisible) {
+                if (!localIsL3 && windowVisible && onProxyTab) {
                     gotSideMode = sideApi.getMode(&sideMode);
                 }
             }
-            // 2. Fetch /connections (~5ms) and compute speeds from cumulative totals delta
-            if (windowVisible) {
+            // 2. Fetch /connections (~5ms) ONLY on Dashboard(0) / Connections(3)
+            if (needConnections) {
                 connsRes = m_api.getConnections();
                 if (!connsRes.ok && !needInitialGroups) {
                     hasTraffic = m_api.getTrafficOnce(&upSpeed, &downSpeed);
@@ -1926,13 +1993,15 @@ void AppController::pollTelemetryAsync()
                 fetchedGwProxies = true;
                 gwProxiesRes = sideApi.getProxies();
             }
-            // 2. Fetch /connections (~5ms) & /configs mode (~3ms) when visible
-            if (windowVisible) {
+            // 2. Fetch /connections (~5ms) & /configs mode (~3ms) only on relevant visible tabs
+            if (needConnections) {
                 connsRes = sideApi.getConnections();
-                gotSideMode = sideApi.getMode(&sideMode);
                 if (!connsRes.ok && !needInitialGroups) {
                     hasTraffic = sideApi.getTrafficOnce(&upSpeed, &downSpeed);
                 }
+            }
+            if (windowVisible && onProxyTab) {
+                gotSideMode = sideApi.getMode(&sideMode);
             }
         }
 
@@ -3708,7 +3777,6 @@ void AppController::handleInitialize(const QJsonValue& id, const QJsonObject& pa
     }
 
     startShowTriggerWatch();
-    m_pollTimer->start();
     syncNetworkWatcherState();
 
     const QPointer<AppController> self(this);
@@ -3816,7 +3884,7 @@ void AppController::handleAction(const QJsonValue& id, const QJsonObject& params
         QMetaObject::invokeMethod(this, [this, groupName]() {
             selectProxyGroup(groupName);
             showWindow();
-            emit navigateTabRequested(1);
+            openPage(1);
         }, Qt::QueuedConnection);
         replyEffects({hideEffect()});
         return;

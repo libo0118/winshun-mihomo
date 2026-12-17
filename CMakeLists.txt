@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MihomoPlugin VERSION 0.1.1 LANGUAGES CXX)
+project(MihomoPlugin VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -95,14 +95,14 @@ qt_add_resources(MihomoPlugin "mh_qml"
     PREFIX "/mh"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}"
     FILES
+        qml/MhIcon.qml
         qml/UiControls.qml
         qml/MainWindow.qml
         qml/DashboardView.qml
         qml/ProxiesView.qml
         qml/ProfilesView.qml
-        qml/AutoBypassView.qml
         qml/ConnectionsView.qml
-        qml/SettingsView.qml
+        qml/ToolsView.qml
 )
 
 option(BUILD_TESTS "Build unit tests" ON)

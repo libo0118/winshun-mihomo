@@ -45,6 +45,13 @@ class ThemeObject : public QObject {
     Q_PROPERTY(QColor surface READ surface NOTIFY changed)
     Q_PROPERTY(QColor sidebarBackground READ sidebarBackground NOTIFY changed)
     Q_PROPERTY(QColor cardSurface READ cardSurface NOTIFY changed)
+    Q_PROPERTY(QColor insetSurface READ insetSurface NOTIFY changed)
+    Q_PROPERTY(QColor hairline READ hairline NOTIFY changed)
+    Q_PROPERTY(QColor accentSoft READ accentSoft NOTIFY changed)
+    Q_PROPERTY(QColor cardShadow READ cardShadow NOTIFY changed)
+    Q_PROPERTY(QColor delayGood READ delayGood NOTIFY changed)
+    Q_PROPERTY(QColor delayWarn READ delayWarn NOTIFY changed)
+    Q_PROPERTY(QColor delayBad READ delayBad NOTIFY changed)
     Q_PROPERTY(QColor softBorder READ softBorder NOTIFY changed)
     Q_PROPERTY(QColor tonalContainer READ tonalContainer NOTIFY changed)
     Q_PROPERTY(QColor tonalBlob READ tonalBlob NOTIFY changed)
@@ -77,12 +84,12 @@ public:
     QString locale() const { return m_data.locale; }
     double cardRadius() const { return m_data.cardRadius; }
     double controlRadius() const { return m_data.controlRadius; }
-    int fontSizeHero() const { return 22; }
-    int fontSizeTitle() const { return 16; }
-    int fontSizeSection() const { return 14; }
-    int fontSizeBody() const { return 13; }
-    int fontSizeSmall() const { return 12; }
-    int fontSizeCaption() const { return 11; }
+    int fontSizeHero() const { return 26; }
+    int fontSizeTitle() const { return 20; }
+    int fontSizeSection() const { return 15; }
+    int fontSizeBody() const { return 14; }
+    int fontSizeSmall() const { return 13; }
+    int fontSizeCaption() const { return 12; }
     QColor background() const { return QColor(m_data.background); }
     QColor layer() const { return QColor(m_data.layer); }
     QColor page() const { return QColor(m_data.page); }
@@ -106,6 +113,13 @@ public:
     QColor surface() const;
     QColor sidebarBackground() const;
     QColor cardSurface() const;
+    QColor insetSurface() const;
+    QColor hairline() const;
+    QColor accentSoft() const;
+    QColor cardShadow() const;
+    QColor delayGood() const;
+    QColor delayWarn() const;
+    QColor delayBad() const;
     QColor softBorder() const;
     QColor tonalContainer() const;
     QColor tonalBlob() const;

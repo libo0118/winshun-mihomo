@@ -5,260 +5,272 @@ import QtQuick.Layouts
 Item {
     id: connRoot
 
-    property string activeSubTab: "connections"
-    property string logLevelFilter: "all"
+    property bool searchOpen: controller.connectionFilter.length > 0
+    property string selectedConnId: ""
+    property var selectedConn: null
 
-    function levelColor(level) {
-        const l = String(level || "").toLowerCase()
-        if (l === "error") return theme.danger
-        if (l === "warn" || l === "warning") return theme.warningText
-        if (l === "debug") return theme.faint
-        return theme.accent
+    function focusSearch() {
+        searchOpen = true
+        searchField.forceActiveFocus()
+        searchField.selectAll()
     }
 
-    function levelBg(level) {
-        const l = String(level || "").toLowerCase()
-        if (l === "error") return theme.withAlpha(theme.danger, theme.dark ? 0.22 : 0.12)
-        if (l === "warn" || l === "warning") return theme.warningBg
-        return theme.infoBg
+    function handleEscape() {
+        if (connMoreMenu.visible) {
+            connMoreMenu.close()
+            return true
+        }
+        if (searchOpen) {
+            searchField.text = ""
+            controller.connectionFilter = ""
+            searchOpen = false
+            return true
+        }
+        return false
+    }
+
+    function selectConnectionRow(item) {
+        selectedConnId = String(item.id || "")
+        selectedConn = {
+            id: String(item.id || ""),
+            processName: String(item.processName || "-"),
+            host: String(item.host || "-"),
+            network: String(item.network || ""),
+            rule: String(item.rule || "-"),
+            chains: String(item.chains || "-"),
+            downloadText: String(item.downloadText || "0 B"),
+            uploadText: String(item.uploadText || "0 B"),
+            startTime: String(item.startTime || "-")
+        }
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 16
-        spacing: 12
+        spacing: 0
 
-        // Top Control & Filter Card
-        UiControls.MhCard {
+        // =====================================================================
+        // 58px Autonomous View Header
+        // =====================================================================
+        Item {
             Layout.fillWidth: true
-            implicitHeight: topCtrlCol.implicitHeight + 24
+            Layout.preferredHeight: 58
 
-            ColumnLayout {
-                id: topCtrlCol
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 14
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 22
+                anchors.rightMargin: 22
                 spacing: 10
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
+                Text {
+                    text: "连接"
+                    color: theme.text
+                    font.pixelSize: theme.fontSizeTitle
+                    font.weight: Font.Bold
+                }
 
-                    UiControls.MhSegmentedBar {
-                        Layout.preferredWidth: 260
-                        compact: true
-                        currentValue: connRoot.activeSubTab
-                        options: [
-                            { value: "connections", label: "活跃连接 (" + controller.connectionCount + ")" },
-                            { value: "logs", label: "运行日志 (" + controller.logModel.count + ")" }
-                        ]
-                        onActivated: (val) => { connRoot.activeSubTab = val }
-                    }
+                Text {
+                    visible: controller.connectionCount > 0
+                    text: String(controller.connectionCount)
+                    color: theme.faint
+                    font.pixelSize: theme.fontSizeSmall
+                    font.family: "Consolas"
+                }
 
-                    UiControls.MhTextField {
-                        id: filterField
-                        visible: connRoot.activeSubTab === "connections"
-                        Layout.fillWidth: true
-                        placeholderText: "按进程、主机、规则或链路搜索（例如 antigravity / language_server）…"
-                        text: controller.connectionFilter
-                        onTextChanged: {
-                            if (controller.connectionFilter !== text) {
-                                controller.connectionFilter = text
-                            }
+                Item { Layout.fillWidth: true }
+
+                UiControls.MhTextField {
+                    id: searchField
+                    visible: connRoot.searchOpen
+                    Layout.preferredWidth: 240
+                    placeholderText: "筛选进程、主机或链路..."
+                    text: controller.connectionFilter
+                    onTextChanged: {
+                        if (controller.connectionFilter !== text) {
+                            controller.connectionFilter = text
                         }
                     }
-
-                    Item {
-                        visible: connRoot.activeSubTab !== "connections"
-                        Layout.fillWidth: true
-                    }
-
-                    UiControls.MhButton {
-                        tonalStyle: true
-                        compact: true
-                        text: "刷 DNS 缓存"
-                        enabled: !controller.busy
-                        onClicked: controller.flushDnsNow()
-                    }
-
-                    UiControls.MhButton {
-                        visible: connRoot.activeSubTab === "connections"
-                        dangerStyle: true
-                        compact: true
-                        text: "断开全部"
-                        enabled: !controller.busy && controller.connectionCount > 0
-                        onClicked: controller.closeAllConnections()
-                    }
-
-                    UiControls.MhButton {
-                        visible: connRoot.activeSubTab === "logs"
-                        compact: true
-                        text: "清空日志"
-                        onClicked: controller.clearLogs()
+                    onActiveFocusChanged: {
+                        if (!activeFocus && text.trim().length === 0) {
+                            connRoot.searchOpen = false
+                        }
                     }
                 }
 
-                // Quick Process Filter Chips (for Connections tab)
-                RowLayout {
-                    visible: connRoot.activeSubTab === "connections"
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    Text {
-                        text: "快捷过滤："
-                        color: theme.faint
-                        font.pixelSize: theme.fontSizeCaption
+                UiControls.MhIconButton {
+                    visible: connRoot.searchOpen
+                    iconName: "close"
+                    tooltip: "收起筛选"
+                    onClicked: {
+                        searchField.text = ""
+                        controller.connectionFilter = ""
+                        connRoot.searchOpen = false
                     }
-
-                    Repeater {
-                        model: [
-                            { label: "全部", val: "" },
-                            { label: "antigravity", val: "antigravity" },
-                            { label: "language_server", val: "language_server" },
-                            { label: "google", val: "google" },
-                            { label: "github", val: "github" },
-                            { label: "DIRECT", val: "DIRECT" }
-                        ]
-                        delegate: UiControls.MhButton {
-                            required property var modelData
-                            compact: true
-                            pill: true
-                            tonalStyle: controller.connectionFilter.toLowerCase() === modelData.val.toLowerCase()
-                            subtleStyle: controller.connectionFilter.toLowerCase() !== modelData.val.toLowerCase()
-                            text: modelData.label
-                            implicitHeight: 24
-                            onClicked: {
-                                filterField.text = modelData.val
-                                controller.connectionFilter = modelData.val
-                            }
-                        }
-                    }
-
-                    Item { Layout.fillWidth: true }
                 }
 
-                // Log Level Filter Chips (for Logs tab)
-                RowLayout {
-                    visible: connRoot.activeSubTab === "logs"
-                    Layout.fillWidth: true
-                    spacing: 6
+                UiControls.MhIconButton {
+                    visible: !connRoot.searchOpen
+                    iconName: "search"
+                    tooltip: "搜索连接 (Ctrl+F)"
+                    onClicked: connRoot.focusSearch()
+                }
 
-                    Text {
-                        text: "日志级别："
-                        color: theme.faint
-                        font.pixelSize: theme.fontSizeCaption
+                UiControls.MhIconButton {
+                    id: connMoreBtn
+                    iconName: "more"
+                    tooltip: "更多操作"
+                    onClicked: {
+                        const pt = connMoreBtn.mapToItem(connRoot, 0, connMoreBtn.height)
+                        connMoreMenu.x = Math.max(12, Math.min(connRoot.width - connMoreMenu.width - 12, Math.floor(pt.x + connMoreBtn.width - connMoreMenu.width)))
+                        connMoreMenu.y = Math.floor(pt.y + 6)
+                        connMoreMenu.open()
                     }
-
-                    Repeater {
-                        model: [
-                            { label: "全部", val: "all" },
-                            { label: "INFO", val: "info" },
-                            { label: "WARN", val: "warn" },
-                            { label: "ERROR", val: "error" }
-                        ]
-                        delegate: UiControls.MhButton {
-                            required property var modelData
-                            compact: true
-                            pill: true
-                            tonalStyle: connRoot.logLevelFilter === modelData.val
-                            subtleStyle: connRoot.logLevelFilter !== modelData.val
-                            text: modelData.label
-                            implicitHeight: 24
-                            onClicked: connRoot.logLevelFilter = modelData.val
-                        }
-                    }
-
-                    Item { Layout.fillWidth: true }
                 }
             }
         }
 
         // =====================================================================
-        // Active Connections Table Card
+        // Split-Pane Workspace: Left 62% List + Right 38% Detail
         // =====================================================================
-        UiControls.MhCard {
-            visible: connRoot.activeSubTab === "connections"
+        Item {
+            id: splitArea
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.leftMargin: 22
+            Layout.rightMargin: 22
+            Layout.bottomMargin: 18
 
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 6
+            readonly property int paneGap: 12
+            readonly property int leftWidth: Math.max(320, Math.floor((width - paneGap) * 0.62))
+            readonly property int rightWidth: Math.max(220, width - paneGap - leftWidth)
 
-                // Table Header
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 8
-                    Layout.rightMargin: 8
-                    spacing: 8
+            // Left Pane: Zebra-Striped Virtualized Connections List
+            UiControls.MhCard {
+                id: leftPane
+                x: 0
+                y: 0
+                width: splitArea.leftWidth
+                height: splitArea.height
+                elevated: true
+                customRadius: 20
 
-                    Text { Layout.preferredWidth: 120; text: "来源进程"; color: theme.faint; font.pixelSize: theme.fontSizeCaption; font.weight: Font.DemiBold }
-                    Text { Layout.fillWidth: true; text: "目标主机"; color: theme.faint; font.pixelSize: theme.fontSizeCaption; font.weight: Font.DemiBold }
-                    Text { Layout.preferredWidth: 130; text: "命中规则"; color: theme.faint; font.pixelSize: theme.fontSizeCaption; font.weight: Font.DemiBold }
-                    Text { Layout.preferredWidth: 135; text: "代理链路"; color: theme.faint; font.pixelSize: theme.fontSizeCaption; font.weight: Font.DemiBold }
-                    Text { Layout.preferredWidth: 115; horizontalAlignment: Text.AlignRight; text: "↓ 下载 / ↑ 上传"; color: theme.faint; font.pixelSize: theme.fontSizeCaption; font.weight: Font.DemiBold }
-                    Text { Layout.preferredWidth: 54; horizontalAlignment: Text.AlignCenter; text: "操作"; color: theme.faint; font.pixelSize: theme.fontSizeCaption; font.weight: Font.DemiBold }
-                }
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 6
 
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.softBorder }
+                    // Compact Column Header
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 10
+                        Layout.rightMargin: 10
+                        Layout.preferredHeight: 26
+                        spacing: 8
 
-                Item {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
+                        Text {
+                            Layout.preferredWidth: 106
+                            text: "进程"
+                            color: theme.faint
+                            font.pixelSize: theme.fontSizeCaption
+                            font.weight: Font.Bold
+                        }
 
-                    Text {
-                        visible: controller.connectionModel.count === 0
-                        anchors.centerIn: parent
-                        text: controller.coreRunning
-                            ? (controller.connectionFilter.length > 0 ? "没有匹配当前关键词的连接" : "当前无活跃连接")
-                            : "本机内核未运行（当前为待机或旁路由直连模式）"
-                        color: theme.faint
-                        font.pixelSize: theme.fontSizeSmall
+                        Text {
+                            Layout.fillWidth: true
+                            text: "目标"
+                            color: theme.faint
+                            font.pixelSize: theme.fontSizeCaption
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            Layout.preferredWidth: 102
+                            text: "链路"
+                            color: theme.faint
+                            font.pixelSize: theme.fontSizeCaption
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            Layout.preferredWidth: 78
+                            horizontalAlignment: Text.AlignRight
+                            text: "流量"
+                            color: theme.faint
+                            font.pixelSize: theme.fontSizeCaption
+                            font.weight: Font.Bold
+                        }
                     }
 
-                    ListView {
-                        anchors.fill: parent
-                        clip: true
-                        model: controller.connectionModel
-                        spacing: 4
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: theme.hairline
+                    }
 
-                        delegate: Rectangle {
-                            width: ListView.view ? Math.max(0, ListView.view.width - 6) : 0
-                            height: 38
-                            radius: theme.rounded ? 8 : 0
-                            color: index % 2 === 0 ? theme.cardSurface : "transparent"
-                            border.width: index % 2 === 0 ? 1 : 0
-                            border.color: theme.softBorder
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
 
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 6
-                                spacing: 8
+                        ColumnLayout {
+                            visible: controller.connectionModel.count === 0
+                            anchors.centerIn: parent
+                            spacing: 8
 
-                                Text {
-                                    Layout.preferredWidth: 120
-                                    text: model.processName || "-"
-                                    color: theme.accent
-                                    font.pixelSize: theme.fontSizeCaption
-                                    font.weight: Font.DemiBold
-                                    elide: Text.ElideRight
-                                }
+                            MhIcon {
+                                Layout.alignment: Qt.AlignHCenter
+                                name: "connections"
+                                size: 28
+                                color: theme.faint
+                            }
+
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: controller.connectionFilter.length > 0
+                                    ? "无匹配连接"
+                                    : (controller.coreRunning ? "暂无活跃连接" : "内核待机中")
+                                color: theme.subtext
+                                font.pixelSize: theme.fontSizeSmall
+                            }
+                        }
+
+                        ListView {
+                            id: connListView
+                            visible: controller.connectionModel.count > 0
+                            anchors.fill: parent
+                            clip: true
+                            reuseItems: true
+                            model: controller.connectionModel
+                            spacing: 2
+
+                            ScrollBar.vertical: ScrollBar {
+                                policy: ScrollBar.AsNeeded
+                                width: 6
+                            }
+
+                            delegate: Rectangle {
+                                id: connRow
+                                readonly property bool isSelected: connRoot.selectedConnId.length > 0 && connRoot.selectedConnId === String(model.id || "")
+                                width: ListView.view ? Math.max(0, ListView.view.width - 8) : 0
+                                height: 38
+                                radius: 10
+                                color: isSelected
+                                    ? theme.accentSoft
+                                    : (rowMouse.containsMouse
+                                        ? theme.hover
+                                        : (index % 2 === 0 ? theme.cardSurface : "transparent"))
 
                                 RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
+                                    spacing: 8
 
-                                    UiControls.MhBadge {
-                                        visible: String(model.network || "").length > 0
-                                        labelText: String(model.network || "").toUpperCase()
-                                        badgeHeight: 18
-                                        horizontalPad: 5
-                                        bgColor: theme.tonalContainer
-                                        textColor: theme.accent
+                                    Text {
+                                        Layout.preferredWidth: 106
+                                        text: model.processName || "-"
+                                        color: connRow.isSelected ? theme.accent : theme.text
+                                        font.pixelSize: theme.fontSizeSmall
+                                        font.weight: connRow.isSelected ? Font.Bold : Font.Normal
+                                        elide: Text.ElideRight
                                     }
 
                                     Text {
@@ -269,131 +281,336 @@ Item {
                                         font.family: "Consolas"
                                         elide: Text.ElideRight
                                     }
+
+                                    Text {
+                                        Layout.preferredWidth: 102
+                                        text: model.chains || "-"
+                                        color: theme.subtext
+                                        font.pixelSize: theme.fontSizeCaption
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        Layout.preferredWidth: 78
+                                        horizontalAlignment: Text.AlignRight
+                                        text: model.downloadText || "0 B"
+                                        color: theme.subtext
+                                        font.pixelSize: theme.fontSizeCaption
+                                        font.family: "Consolas"
+                                        elide: Text.ElideRight
+                                    }
                                 }
 
-                                Text {
-                                    Layout.preferredWidth: 130
-                                    text: model.rule || "-"
-                                    color: theme.subtext
-                                    font.pixelSize: theme.fontSizeCaption
-                                    elide: Text.ElideRight
-                                }
-
-                                Text {
-                                    Layout.preferredWidth: 135
-                                    text: model.chains || "-"
-                                    color: theme.text
-                                    font.pixelSize: theme.fontSizeCaption
-                                    elide: Text.ElideRight
-                                }
-
-                                Text {
-                                    Layout.preferredWidth: 115
-                                    horizontalAlignment: Text.AlignRight
-                                    text: (model.downloadText || "0 B") + " / " + (model.uploadText || "0 B")
-                                    color: theme.subtext
-                                    font.pixelSize: theme.fontSizeCaption
-                                    font.family: "Consolas"
-                                    elide: Text.ElideRight
-                                }
-
-                                UiControls.MhButton {
-                                    Layout.preferredWidth: 52
-                                    compact: true
-                                    dangerStyle: true
-                                    implicitHeight: 24
-                                    text: "断开"
-                                    onClicked: controller.closeConnection(model.id)
+                                MouseArea {
+                                    id: rowMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: connRoot.selectConnectionRow({
+                                        id: String(model.id || ""),
+                                        processName: String(model.processName || "-"),
+                                        host: String(model.host || "-"),
+                                        network: String(model.network || ""),
+                                        rule: String(model.rule || "-"),
+                                        chains: String(model.chains || "-"),
+                                        downloadText: String(model.downloadText || "0 B"),
+                                        uploadText: String(model.uploadText || "0 B"),
+                                        startTime: String(model.startTime || "-")
+                                    })
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // =====================================================================
-        // Live Logs Stream Card
-        // =====================================================================
-        UiControls.MhCard {
-            visible: connRoot.activeSubTab === "logs"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+            // Right Pane: Lightweight Selected Connection Detail Card
+            UiControls.MhCard {
+                id: rightPane
+                x: splitArea.leftWidth + splitArea.paneGap
+                y: 0
+                width: splitArea.rightWidth
+                height: splitArea.height
+                elevated: true
+                customRadius: 20
 
-            Item {
-                anchors.fill: parent
-                anchors.margins: 12
-
-                Text {
-                    visible: controller.logModel.count === 0
+                // Empty placeholder
+                ColumnLayout {
+                    visible: connRoot.selectedConn === null
                     anchors.centerIn: parent
-                    text: "暂无内核与自适应运行日志"
-                    color: theme.faint
-                    font.pixelSize: theme.fontSizeSmall
+                    spacing: 8
+
+                    MhIcon {
+                        Layout.alignment: Qt.AlignHCenter
+                        name: "connections"
+                        size: 28
+                        color: theme.faint
+                    }
+
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "选择连接查看详情"
+                        color: theme.subtext
+                        font.pixelSize: theme.fontSizeSmall
+                    }
                 }
 
-                ListView {
-                    id: fullLogList
+                // Detail view
+                ColumnLayout {
+                    visible: connRoot.selectedConn !== null
                     anchors.fill: parent
-                    clip: true
-                    model: controller.logModel
-                    spacing: 4
-                    onCountChanged: if (count > 0) positionViewAtEnd()
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
+                    anchors.margins: 18
+                    spacing: 12
 
-                    delegate: Rectangle {
-                        readonly property string lvl: String(model.level || "info").toLowerCase()
-                        readonly property bool passFilter: connRoot.logLevelFilter === "all"
-                            || lvl === connRoot.logLevelFilter
-                            || (connRoot.logLevelFilter === "warn" && lvl === "warning")
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
 
-                        visible: passFilter
-                        width: ListView.view ? Math.max(0, ListView.view.width - 6) : 0
-                        height: passFilter ? (logRow.implicitHeight + 8) : 0
-                        radius: theme.rounded ? 6 : 0
-                        color: index % 2 === 0 ? theme.cardSurface : "transparent"
+                        Text {
+                            Layout.fillWidth: true
+                            text: connRoot.selectedConn ? connRoot.selectedConn.processName : ""
+                            color: theme.text
+                            font.pixelSize: theme.fontSizeSection
+                            font.weight: Font.Bold
+                            elide: Text.ElideRight
+                        }
 
-                        RowLayout {
-                            id: logRow
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            spacing: 8
+                        UiControls.MhBadge {
+                            visible: connRoot.selectedConn !== null && connRoot.selectedConn.network.length > 0
+                            labelText: connRoot.selectedConn ? connRoot.selectedConn.network.toUpperCase() : ""
+                            bgColor: theme.accentSoft
+                            textColor: theme.accent
+                        }
 
+                        UiControls.MhIconButton {
+                            iconName: "copy"
+                            tooltip: "复制目标地址"
+                            onClicked: {
+                                if (connRoot.selectedConn && connRoot.selectedConn.host.length > 0) {
+                                    controller.copyText(connRoot.selectedConn.host)
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: theme.hairline
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        // Target Host
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 3
                             Text {
-                                text: model.time || ""
+                                text: "目标主机"
                                 color: theme.faint
                                 font.pixelSize: theme.fontSizeCaption
-                                font.family: "Consolas"
                             }
-
-                            UiControls.MhBadge {
-                                labelText: String(model.level || "INFO").toUpperCase()
-                                badgeHeight: 18
-                                horizontalPad: 6
-                                boldText: true
-                                bgColor: connRoot.levelBg(model.level)
-                                textColor: connRoot.levelColor(model.level)
-                            }
-
-                            Text {
-                                text: "[" + (model.source || "app") + "]"
-                                color: theme.subtext
-                                font.pixelSize: theme.fontSizeCaption
-                                font.family: "Consolas"
-                            }
-
                             Text {
                                 Layout.fillWidth: true
-                                text: model.message || ""
+                                text: connRoot.selectedConn ? connRoot.selectedConn.host : "-"
                                 color: theme.text
                                 font.pixelSize: theme.fontSizeSmall
                                 font.family: "Consolas"
                                 wrapMode: Text.WrapAnywhere
                             }
                         }
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.hairline }
+
+                        // Rule
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text { text: "命中规则"; color: theme.faint; font.pixelSize: theme.fontSizeCaption }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                Layout.maximumWidth: Math.max(100, rightPane.width - 110)
+                                text: connRoot.selectedConn ? connRoot.selectedConn.rule : "-"
+                                color: theme.text
+                                font.pixelSize: theme.fontSizeSmall
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.hairline }
+
+                        // Chains
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text { text: "代理链路"; color: theme.faint; font.pixelSize: theme.fontSizeCaption }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                Layout.maximumWidth: Math.max(100, rightPane.width - 110)
+                                text: connRoot.selectedConn ? connRoot.selectedConn.chains : "-"
+                                color: theme.accent
+                                font.pixelSize: theme.fontSizeSmall
+                                font.weight: Font.Bold
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.hairline }
+
+                        // Traffic
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text { text: "下载 / 上传"; color: theme.faint; font.pixelSize: theme.fontSizeCaption }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                text: connRoot.selectedConn
+                                    ? (connRoot.selectedConn.downloadText + " / " + connRoot.selectedConn.uploadText)
+                                    : "-"
+                                color: theme.text
+                                font.pixelSize: theme.fontSizeSmall
+                                font.family: "Consolas"
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.hairline }
+
+                        // Start Time
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text { text: "开始时间"; color: theme.faint; font.pixelSize: theme.fontSizeCaption }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                Layout.maximumWidth: Math.max(100, rightPane.width - 110)
+                                text: connRoot.selectedConn ? connRoot.selectedConn.startTime : "-"
+                                color: theme.subtext
+                                font.pixelSize: theme.fontSizeCaption
+                                font.family: "Consolas"
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+
+                    UiControls.MhButton {
+                        Layout.fillWidth: true
+                        dangerStyle: true
+                        text: "断开此连接"
+                        enabled: !controller.busy && connRoot.selectedConn !== null && connRoot.selectedConn.id.length > 0
+                        onClicked: {
+                            if (connRoot.selectedConn) {
+                                const cid = connRoot.selectedConn.id
+                                connRoot.selectedConnId = ""
+                                connRoot.selectedConn = null
+                                controller.closeConnection(cid)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Header Overflow Menu
+    // =========================================================================
+    Popup {
+        id: connMoreMenu
+        width: 184
+        padding: 6
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: UiControls.MhCard {
+            elevated: true
+            customRadius: 16
+            border.width: 1
+            border.color: theme.hairline
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 2
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 36
+                radius: 10
+                color: flushMouse.containsMouse ? theme.hover : "transparent"
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 10
+                    MhIcon { name: "refresh"; size: 15; color: theme.subtext }
+                    Text { Layout.fillWidth: true; text: "刷新 DNS 缓存"; color: theme.text; font.pixelSize: theme.fontSizeSmall }
+                }
+
+                MouseArea {
+                    id: flushMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    enabled: !controller.busy
+                    onClicked: {
+                        connMoreMenu.close()
+                        controller.flushDnsNow()
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 8
+                Layout.rightMargin: 8
+                Layout.topMargin: 2
+                Layout.bottomMargin: 2
+                Layout.preferredHeight: 1
+                color: theme.hairline
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 36
+                radius: 10
+                color: closeAllMouse.containsMouse && controller.connectionCount > 0
+                    ? theme.withAlpha(theme.delayBad, theme.dark ? 0.18 : 0.10)
+                    : "transparent"
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 10
+                    MhIcon {
+                        name: "close"
+                        size: 15
+                        color: controller.connectionCount > 0 ? theme.delayBad : theme.faint
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "断开全部连接"
+                        color: controller.connectionCount > 0 ? theme.delayBad : theme.faint
+                        font.pixelSize: theme.fontSizeSmall
+                    }
+                }
+
+                MouseArea {
+                    id: closeAllMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: controller.connectionCount > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    enabled: !controller.busy && controller.connectionCount > 0
+                    onClicked: {
+                        connMoreMenu.close()
+                        connRoot.selectedConnId = ""
+                        connRoot.selectedConn = null
+                        controller.closeAllConnections()
                     }
                 }
             }

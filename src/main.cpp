@@ -7,10 +7,12 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QQuickWindow>
 #include <QStandardPaths>
 #include <QString>
 
@@ -185,7 +187,8 @@ int main(int argc, char* argv[])
         pending.prepend(firstLine);
     }
 
-    if (qEnvironmentVariableIsEmpty("QT_QUICK_BACKEND")) {
+    if (qEnvironmentVariable("QT_QPA_PLATFORM").compare(QLatin1String("offscreen"), Qt::CaseInsensitive) == 0
+        && qEnvironmentVariableIsEmpty("QT_QUICK_BACKEND")) {
         qputenv("QT_QUICK_BACKEND", "software");
     }
 
@@ -193,12 +196,22 @@ int main(int argc, char* argv[])
         qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
     }
 
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+        Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("MihomoPlugin"));
     QCoreApplication::setOrganizationName(QStringLiteral("libo0118"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.1"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.2.0"));
     app.setWindowIcon(QIcon(QStringLiteral(":/mh/icon.png")));
     app.setQuitOnLastWindowClosed(standalone);
+
+    QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
+    QFont defaultFont(QStringLiteral("Microsoft YaHei UI"));
+    defaultFont.setPixelSize(14);
+    defaultFont.setStyleStrategy(QFont::PreferAntialias);
+    defaultFont.setHintingPreference(QFont::PreferFullHinting);
+    QGuiApplication::setFont(defaultFont);
 
     std::unique_ptr<mh::Protocol> protocol;
     if (!standalone) {

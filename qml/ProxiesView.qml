@@ -5,471 +5,807 @@ import QtQuick.Layouts
 Item {
     id: proxiesRoot
 
-    signal navigateRequested(int tabIndex)
-
+    property bool searchOpen: false
     property string searchKeyword: ""
+    property bool hideTimeoutNodes: false
+    property var filteredNodesCache: []
 
     readonly property bool isPreviewMode: controller.effectiveProxySource === "local_preview"
     readonly property bool hasApiErr: String(controller.proxyApiError || "").length > 0
+    readonly property bool isFiltering: searchKeyword.length > 0 || hideTimeoutNodes
 
-    function delayBg(level) {
-        if (level === "good") return theme.successBg
-        if (level === "warn") return theme.warningBg
-        if (level === "bad") return theme.withAlpha(theme.danger, theme.dark ? 0.22 : 0.12)
-        return theme.badgeNeutralBg
+    readonly property string titleDisplayText: {
+        if (controller.effectiveProxySource === "gateway") {
+            const lbl = String(controller.gatewaySourceLabel || "").trim()
+            return lbl.length > 0 ? ("旁路由 · " + lbl) : "旁路由网关"
+        }
+        const localLbl = String(controller.localSourceLabel || "").trim()
+        return localLbl.length > 0 ? ("本机订阅 · " + localLbl) : "本机订阅"
     }
 
-    function delayFg(level) {
-        if (level === "good") return theme.successText
-        if (level === "warn") return theme.warningText
-        if (level === "bad") return theme.danger
-        return theme.badgeNeutralText
+    function focusSearch() {
+        searchOpen = true
+        searchField.forceActiveFocus()
+    }
+
+    function closeSearch() {
+        searchOpen = false
+        searchField.text = ""
+        searchKeyword = ""
+    }
+
+    function toggleSearch() {
+        if (searchOpen) closeSearch()
+        else focusSearch()
+    }
+
+    function handleEscape() {
+        if (sourcePopup.visible) { sourcePopup.close(); return }
+        if (moreMenuPopup.visible) { moreMenuPopup.close(); return }
+        if (allGroupsPopup.visible) { allGroupsPopup.close(); return }
+        if (searchOpen) { closeSearch() }
+    }
+
+    function delayColorFor(level) {
+        if (level === "good") return theme.delayGood
+        if (level === "warn") return theme.delayWarn
+        if (level === "bad") return theme.delayBad
+        return theme.faint
+    }
+
+    function rebuildFilteredNodes() {
+        if (!isFiltering) {
+            filteredNodesCache = []
+            return
+        }
+        const m = controller.proxyNodeModel
+        if (!m) {
+            filteredNodesCache = []
+            return
+        }
+        const kw = searchKeyword
+        const hideBad = hideTimeoutNodes
+        const n = m.count
+        const out = []
+        for (let i = 0; i < n; ++i) {
+            const idx = m.index(i, 0)
+            const nm = String(m.data(idx, 257) || "")
+            const tp = String(m.data(idx, 258) || "")
+            const dm = Number(m.data(idx, 259))
+            const dt = String(m.data(idx, 260) || "")
+            const dl = String(m.data(idx, 261) || "none")
+            const sel = Boolean(m.data(idx, 262))
+            if (hideBad && (dm === 0 || dl === "bad")) continue
+            if (kw.length > 0 && nm.toLowerCase().indexOf(kw) < 0 && tp.toLowerCase().indexOf(kw) < 0) continue
+            out.push({ name: nm, type: tp, delayMs: dm, delayText: dt, delayLevel: dl, selected: sel })
+        }
+        filteredNodesCache = out
+    }
+
+    onSearchKeywordChanged: rebuildFilteredNodes()
+    onHideTimeoutNodesChanged: rebuildFilteredNodes()
+
+    Connections {
+        target: controller
+        function onProxiesChanged() {
+            if (proxiesRoot.isFiltering) {
+                proxiesRoot.rebuildFilteredNodes()
+            }
+        }
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 16
-        spacing: 12
+        spacing: 0
 
-        // Top Source Switcher Bar (Gateway vs Local Profile)
-        UiControls.MhCard {
+        // =====================================================================
+        // 58px FlClash Header: Clickable Source Dropdown + [Search | Bolt] + More
+        // =====================================================================
+        Item {
             Layout.fillWidth: true
-            implicitHeight: sourceBarRow.implicitHeight + 18
+            Layout.preferredHeight: 58
 
             RowLayout {
-                id: sourceBarRow
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
+                anchors.fill: parent
+                anchors.leftMargin: 22
+                anchors.rightMargin: 22
                 spacing: 10
 
-                UiControls.MhSegmentedBar {
-                    Layout.preferredWidth: Math.min(440, Math.max(280, proxiesRoot.width * 0.44))
-                    compact: true
-                    enabled: !controller.busy
-                    currentValue: controller.effectiveProxySource === "gateway" ? "gateway" : "local"
-                    options: [
-                        {
-                            value: "gateway",
-                            label: "旁路由网关" + (controller.hasGatewaySource && controller.gatewaySourceLabel.length > 0
-                                ? (" · " + controller.gatewaySourceLabel)
-                                : "")
-                        },
-                        {
-                            value: "local",
-                            label: "本机订阅" + (controller.localSourceLabel.length > 0
-                                ? (" · " + controller.localSourceLabel)
-                                : "")
+                // Native FlClash Title Dropdown Menu (0 extra vertical height!)
+                Rectangle {
+                    id: sourceTitleBtn
+                    implicitWidth: sourceTitleRow.implicitWidth + 14
+                    implicitHeight: 36
+                    radius: theme.rounded ? 10 : 0
+                    color: sourceTitleMouse.containsMouse || sourcePopup.visible
+                        ? theme.hover : "transparent"
+                    Behavior on color { ColorAnimation { duration: 90 } }
+
+                    Row {
+                        id: sourceTitleRow
+                        anchors.centerIn: parent
+                        spacing: 6
+
+                        Text {
+                            text: proxiesRoot.titleDisplayText
+                            color: theme.text
+                            font.pixelSize: theme.fontSizeTitle
+                            font.weight: Font.Bold
+                            anchors.verticalCenter: parent.verticalCenter
                         }
-                    ]
-                    onActivated: (val) => controller.setProxyViewSource(val)
-                }
 
-                UiControls.MhBadge {
-                    visible: !proxiesRoot.isPreviewMode && String(controller.proxySourceText || "").length > 0
-                    labelText: controller.proxySourceText || ""
-                    maxLabelWidth: 210
-                    hasBorder: true
-                    boldText: true
-                    dotColor: controller.proxyInteractive
-                        ? "#10B981"
-                        : (proxiesRoot.hasApiErr ? theme.danger : theme.warningText)
-                    bgColor: controller.proxyInteractive
-                        ? theme.successBg
-                        : (proxiesRoot.hasApiErr
-                            ? theme.withAlpha(theme.danger, theme.dark ? 0.20 : 0.10)
-                            : theme.infoBg)
-                    borderColor: controller.proxyInteractive
-                        ? theme.successBorder
-                        : (proxiesRoot.hasApiErr ? theme.withAlpha(theme.danger, 0.50) : theme.infoBorder)
-                    textColor: controller.proxyInteractive
-                        ? theme.successText
-                        : (proxiesRoot.hasApiErr ? theme.danger : theme.infoText)
-                }
+                        MhIcon {
+                            name: "chevron_down"
+                            size: 16
+                            color: theme.subtext
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
 
-                UiControls.MhBadge {
-                    visible: proxiesRoot.isPreviewMode
-                    labelText: "订阅预览（内核待机）"
-                    hasBorder: true
-                    boldText: true
-                    bgColor: theme.warningBg
-                    borderColor: theme.warningBorder
-                    textColor: theme.warningText
+                    MouseArea {
+                        id: sourceTitleMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (sourcePopup.visible) sourcePopup.close()
+                            else sourcePopup.open()
+                        }
+                    }
                 }
 
                 Item { Layout.fillWidth: true }
 
-                UiControls.MhButton {
-                    visible: proxiesRoot.isPreviewMode
-                    compact: true
-                    primaryStyle: true
-                    pill: true
-                    text: "启动本机 TUN"
-                    enabled: !controller.busy
-                    onClicked: controller.setAdaptiveOverride("force_local")
+                // Expandable Inline Search Box (240px, hidden by default)
+                UiControls.MhTextField {
+                    id: searchField
+                    visible: proxiesRoot.searchOpen
+                    Layout.preferredWidth: 240
+                    implicitHeight: 34
+                    placeholderText: "搜索节点或协议…"
+                    onTextChanged: proxiesRoot.searchKeyword = text.trim().toLowerCase()
+                    Keys.onEscapePressed: proxiesRoot.closeSearch()
                 }
 
-                UiControls.MhButton {
-                    visible: proxiesRoot.hasApiErr
-                    compact: true
-                    dangerStyle: true
-                    pill: true
-                    text: "填写 API Secret"
-                    onClicked: proxiesRoot.navigateRequested(3)
+                // FlClash Dual Icon Pill Group: [Search | Delay Test]
+                UiControls.MhIconPillGroup {
+                    UiControls.MhIconButton {
+                        iconName: "search"
+                        iconSize: 16
+                        size: 28
+                        iconColor: theme.text
+                        active: proxiesRoot.searchOpen
+                        tooltip: "搜索节点 (Ctrl+F)"
+                        onClicked: proxiesRoot.toggleSearch()
+                    }
+
+                    UiControls.MhIconButton {
+                        iconName: "bolt"
+                        iconSize: 16
+                        size: 28
+                        iconColor: theme.text
+                        tooltip: "一键测速"
+                        enabled: !controller.busy && controller.proxyInteractive && controller.selectedGroupName.length > 0
+                        onClicked: controller.testGroupDelays(controller.selectedGroupName)
+                    }
+                }
+
+                // Overflow Menu Button
+                UiControls.MhIconButton {
+                    id: moreBtn
+                    iconName: "more"
+                    iconSize: 17
+                    tonal: true
+                    iconColor: theme.text
+                    tooltip: "更多操作"
+                    onClicked: {
+                        if (moreMenuPopup.visible) moreMenuPopup.close()
+                        else moreMenuPopup.open()
+                    }
                 }
             }
         }
 
-        // Proxy Group Horizontal Pill Tabs
-        UiControls.MhCard {
+        // =====================================================================
+        // Conditional 32px Borderless Light Notice (0px when healthy!)
+        // =====================================================================
+        Item {
+            visible: proxiesRoot.hasApiErr || proxiesRoot.isPreviewMode
             Layout.fillWidth: true
-            Layout.preferredHeight: 62
+            Layout.preferredHeight: visible ? 40 : 0
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 22
+                anchors.rightMargin: 22
+                anchors.verticalCenter: parent.verticalCenter
+                height: 32
+                radius: theme.rounded ? 12 : 0
+                color: proxiesRoot.hasApiErr
+                    ? theme.withAlpha(theme.delayBad, theme.dark ? 0.16 : 0.10)
+                    : theme.cardSurface
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: proxiesRoot.hasApiErr
+                            ? controller.proxyApiError
+                            : "当前为订阅离线预览，启动本机 TUN 后可实时测速与切换"
+                        color: proxiesRoot.hasApiErr ? theme.delayBad : theme.subtext
+                        font.pixelSize: theme.fontSizeCaption
+                        elide: Text.ElideRight
+                    }
+
+                    UiControls.MhButton {
+                        compact: true
+                        subtleStyle: true
+                        implicitHeight: 24
+                        text: proxiesRoot.hasApiErr ? "去填密钥" : "启动本机 TUN"
+                        enabled: !controller.busy
+                        onClicked: {
+                            if (proxiesRoot.hasApiErr) controller.openPage(4, "adaptive")
+                            else controller.startLocalCoreNow()
+                        }
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // Floating Group Tabs Strip (Directly on theme.page, no outer card!)
+        // =====================================================================
+        Item {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 46
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                spacing: 10
+                anchors.leftMargin: 22
+                anchors.rightMargin: 22
+                spacing: 8
 
-                Flickable {
-                    id: groupFlick
+                ListView {
+                    id: groupTabList
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    contentWidth: groupRow.implicitWidth
-                    contentHeight: height
+                    Layout.preferredHeight: 36
+                    orientation: ListView.Horizontal
+                    spacing: 8
                     clip: true
-                    flickableDirection: Flickable.HorizontalFlick
+                    model: controller.proxyGroupModel
 
-                    Row {
-                        id: groupRow
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 8
+                    delegate: Rectangle {
+                        id: groupPill
+                        readonly property bool isSel: model.name === controller.selectedGroupName
+                        height: 36
+                        width: Math.max(60, Math.ceil(pillLbl.implicitWidth) + 32)
+                        radius: theme.rounded ? 18 : 0
+                        color: isSel
+                            ? theme.accentFill
+                            : (pillMouse.containsMouse ? theme.insetSurface : theme.surface)
+                        Behavior on color { ColorAnimation { duration: 100 } }
 
                         Text {
-                            visible: controller.proxyGroupModel.count === 0
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: proxiesRoot.hasApiErr
-                                ? ("旁路由 API 错误：" + controller.proxyApiError)
-                                : "暂无可用代理组（可切换上方数据源或导入订阅配置）"
-                            color: proxiesRoot.hasApiErr ? theme.danger : theme.faint
+                            id: pillLbl
+                            anchors.centerIn: parent
+                            text: model.name || ""
+                            color: groupPill.isSel ? theme.accentText : theme.subtext
                             font.pixelSize: theme.fontSizeSmall
+                            font.weight: groupPill.isSel ? Font.Bold : Font.Normal
+                            elide: Text.ElideRight
                         }
 
-                        Repeater {
-                            model: controller.proxyGroupModel
-                            delegate: Rectangle {
-                                id: groupChip
-                                readonly property bool isSel: model.name === controller.selectedGroupName
-                                height: 38
-                                width: chipRow.implicitWidth + 20
-                                radius: theme.rounded ? 19 : 0
-                                color: isSel
-                                    ? theme.accentFill
-                                    : (chipMouse.containsMouse ? theme.hover : theme.cardSurface)
-                                border.width: isSel ? 0 : 1
-                                border.color: chipMouse.containsMouse ? theme.accent : theme.softBorder
-                                Behavior on color { ColorAnimation { duration: 100 } }
-
-                                Row {
-                                    id: chipRow
-                                    anchors.centerIn: parent
-                                    spacing: 7
-
-                                    Rectangle {
-                                        width: 22
-                                        height: 22
-                                        radius: 11
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        color: groupChip.isSel
-                                            ? theme.withAlpha(theme.accentText, 0.22)
-                                            : theme.tonalContainer
-
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: model.monogram || "P"
-                                            color: groupChip.isSel ? theme.accentText : theme.accent
-                                            font.pixelSize: theme.fontSizeCaption
-                                            font.weight: Font.Bold
-                                        }
-                                    }
-
-                                    Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: model.name || ""
-                                        color: groupChip.isSel ? theme.accentText : theme.text
-                                        font.pixelSize: theme.fontSizeSmall
-                                        font.weight: groupChip.isSel ? Font.DemiBold : Font.Normal
-                                    }
-
-                                    Text {
-                                        visible: (model.current || "").length > 0
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: "· " + model.current
-                                        color: groupChip.isSel
-                                            ? theme.withAlpha(theme.accentText, 0.85)
-                                            : theme.subtext
-                                        font.pixelSize: theme.fontSizeCaption
-                                    }
-                                }
-
-                                MouseArea {
-                                    id: chipMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: controller.selectProxyGroup(model.name)
-                                }
-                            }
+                        MouseArea {
+                            id: pillMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: controller.selectProxyGroup(model.name)
                         }
                     }
                 }
 
-                UiControls.MhButton {
-                    primaryStyle: true
-                    pill: true
-                    text: "一键测速"
-                    enabled: !controller.busy && controller.proxyInteractive && controller.selectedGroupName.length > 0
-                    onClicked: controller.testGroupDelays(controller.selectedGroupName)
+                UiControls.MhIconButton {
+                    visible: controller.proxyGroupModel.count > 0
+                    iconName: "chevron_down"
+                    iconSize: 16
+                    tonal: true
+                    iconColor: theme.subtext
+                    tooltip: "全部策略组"
+                    onClicked: allGroupsPopup.open()
                 }
             }
         }
 
-        // Sub-header: Group summary + node search box
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
-
-            Text {
-                text: controller.selectedGroupName.length > 0
-                    ? ("当前策略组：" + controller.selectedGroupName)
-                    : "代理节点列表"
-                color: theme.text
-                font.pixelSize: theme.fontSizeSection
-                font.weight: Font.DemiBold
-            }
-
-            UiControls.MhBadge {
-                labelText: controller.proxyNodeModel.count + " 个节点"
-                bgColor: theme.tonalContainer
-                textColor: theme.accent
-                boldText: true
-            }
-
-            Text {
-                Layout.fillWidth: true
-                text: controller.proxyInteractive
-                    ? "左键切换节点 · 右键或点测速检测延迟"
-                    : "当前为导入订阅离线预览 · 可切至旁路由网关或启动本机 TUN 进行实时测速与切换"
-                color: theme.faint
-                font.pixelSize: theme.fontSizeCaption
-                elide: Text.ElideRight
-            }
-
-            UiControls.MhTextField {
-                id: nodeSearch
-                Layout.preferredWidth: 210
-                placeholderText: "筛选节点名称或协议…"
-                onTextChanged: proxiesRoot.searchKeyword = text.trim().toLowerCase()
-            }
-        }
-
-        // Responsive 2-3 Column Node Card Grid
+        // =====================================================================
+        // Virtualized Responsive Node Grid (3-4 cols, 72px cards, 3 elements)
+        // =====================================================================
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            UiControls.MhCard {
-                visible: controller.proxyNodeModel.count === 0
-                anchors.fill: parent
+            readonly property int displayedCount: proxiesRoot.isFiltering
+                ? proxiesRoot.filteredNodesCache.length
+                : controller.proxyNodeModel.count
 
-                ColumnLayout {
-                    anchors.centerIn: parent
-                    width: Math.max(240, Math.min(parent.width - 48, 520))
-                    spacing: 10
+            // Clean Empty State
+            ColumnLayout {
+                visible: parent.displayedCount === 0
+                anchors.centerIn: parent
+                width: Math.max(240, Math.min(parent.width - 48, 440))
+                spacing: 10
 
-                    Text {
-                        Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        text: proxiesRoot.hasApiErr ? "无法拉取旁路由代理节点" : "当前策略组暂无节点"
-                        color: proxiesRoot.hasApiErr ? theme.danger : theme.text
-                        font.pixelSize: theme.fontSizeSection
-                        font.weight: Font.Bold
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: proxiesRoot.hasApiErr
+                        ? "无法加载旁路由节点"
+                        : (proxiesRoot.isFiltering ? "无匹配节点" : "暂无可用节点")
+                    color: proxiesRoot.hasApiErr ? theme.delayBad : theme.text
+                    font.pixelSize: theme.fontSizeSection
+                    font.weight: Font.Bold
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: proxiesRoot.hasApiErr
+                        ? controller.proxyApiError
+                        : (proxiesRoot.isFiltering
+                            ? "尝试清空搜索词或关闭「仅看可用节点」"
+                            : "可在「配置」页导入订阅，或点击左上标题切换旁路由网关")
+                    color: theme.subtext
+                    font.pixelSize: theme.fontSizeSmall
+                }
+
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 4
+                    spacing: 8
+
+                    UiControls.MhButton {
+                        visible: proxiesRoot.hasApiErr
+                        primaryStyle: true
+                        text: "去填密钥"
+                        onClicked: controller.openPage(4, "adaptive")
                     }
 
-                    Text {
-                        Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.WordWrap
-                        text: proxiesRoot.hasApiErr
-                            ? controller.proxyApiError
-                            : "请先在「配置订阅」中导入订阅或本地 YAML，或切换到可达的旁路由网关"
-                        color: theme.subtext
-                        font.pixelSize: theme.fontSizeSmall
+                    UiControls.MhButton {
+                        visible: proxiesRoot.hasApiErr
+                        tonalStyle: true
+                        text: "查看本机订阅"
+                        onClicked: controller.setProxyViewSource("local")
                     }
 
-                    RowLayout {
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.topMargin: 4
-                        spacing: 10
+                    UiControls.MhButton {
+                        visible: !proxiesRoot.hasApiErr && !proxiesRoot.isFiltering
+                        primaryStyle: true
+                        text: "前往配置"
+                        onClicked: controller.openPage(2)
+                    }
 
-                        UiControls.MhButton {
-                            visible: proxiesRoot.hasApiErr
-                            primaryStyle: true
-                            text: "去填写 API Secret"
-                            onClicked: proxiesRoot.navigateRequested(3)
-                        }
-
-                        UiControls.MhButton {
-                            visible: proxiesRoot.hasApiErr
-                            tonalStyle: true
-                            text: "查看本机订阅节点"
-                            onClicked: controller.setProxyViewSource("local")
-                        }
-
-                        UiControls.MhButton {
-                            visible: !proxiesRoot.hasApiErr
-                            primaryStyle: true
-                            text: "前往导入订阅"
-                            onClicked: proxiesRoot.navigateRequested(2)
-                        }
-
-                        UiControls.MhButton {
-                            visible: !proxiesRoot.hasApiErr && controller.hasGatewaySource && controller.effectiveProxySource !== "gateway"
-                            tonalStyle: true
-                            text: "切至旁路由网关"
-                            onClicked: controller.setProxyViewSource("gateway")
+                    UiControls.MhButton {
+                        visible: proxiesRoot.isFiltering
+                        tonalStyle: true
+                        text: "重置筛选"
+                        onClicked: {
+                            proxiesRoot.hideTimeoutNodes = false
+                            proxiesRoot.closeSearch()
                         }
                     }
                 }
             }
 
-            ScrollView {
-                id: nodeScroll
-                visible: controller.proxyNodeModel.count > 0
+            GridView {
+                id: nodeGrid
+                visible: parent.displayedCount > 0
                 anchors.fill: parent
-                contentWidth: availableWidth
+                anchors.leftMargin: 22
+                anchors.rightMargin: 14
+                anchors.topMargin: 6
+                anchors.bottomMargin: 16
                 clip: true
+                reuseItems: true
+
+                readonly property int availW: Math.max(400, Math.floor(width))
+                readonly property int cols: Math.max(2, Math.min(4, Math.floor(availW / 235)))
+
+                cellWidth: Math.floor(availW / cols)
+                cellHeight: 80
+                model: proxiesRoot.isFiltering ? proxiesRoot.filteredNodesCache : controller.proxyNodeModel
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
 
-                Item {
-                    id: nodeGridHost
-                    width: nodeScroll.availableWidth
-                    height: Math.max(nodeScroll.availableHeight, nodeFlow.implicitHeight + 12)
-                    implicitHeight: nodeFlow.implicitHeight + 12
+                delegate: Item {
+                    id: cellWrap
+                    width: GridView.view ? GridView.view.cellWidth : 240
+                    height: 80
 
-                    readonly property int cols: width >= 740 ? 3 : 2
-                    readonly property real gap: 10
-                    readonly property real cardW: Math.max(200, Math.floor((width - 8 - gap * (cols - 1)) / cols))
+                    readonly property var _row: proxiesRoot.isFiltering
+                        ? (typeof modelData !== "undefined" && modelData ? modelData : null)
+                        : (typeof model !== "undefined" && model ? model : null)
+                    readonly property string nodeName: _row && _row.name !== undefined ? String(_row.name) : ""
+                    readonly property string nodeType: _row && _row.type !== undefined ? String(_row.type) : "Proxy"
+                    readonly property string nodeDelayText: _row && _row.delayText !== undefined ? String(_row.delayText) : ""
+                    readonly property string nodeDelayLevel: _row && _row.delayLevel !== undefined ? String(_row.delayLevel) : "none"
+                    readonly property bool nodeSelected: _row ? Boolean(_row.selected) : false
 
-                    Flow {
-                        id: nodeFlow
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
+                    UiControls.MhCard {
+                        anchors.fill: parent
                         anchors.rightMargin: 8
-                        spacing: nodeGridHost.gap
+                        anchors.bottomMargin: 8
+                        customRadius: 16
+                        selected: cellWrap.nodeSelected
+                        interactive: controller.proxyInteractive
+                        hovered: cardMouse.containsMouse
 
-                        Repeater {
-                            model: controller.proxyNodeModel
-                            delegate: UiControls.MhCard {
-                                id: nodeCard
-                                readonly property bool matchesFilter: proxiesRoot.searchKeyword.length === 0
-                                    || String(model.name || "").toLowerCase().indexOf(proxiesRoot.searchKeyword) >= 0
-                                    || String(model.type || "").toLowerCase().indexOf(proxiesRoot.searchKeyword) >= 0
+                        MouseArea {
+                            id: cardMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            cursorShape: controller.proxyInteractive ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            enabled: controller.proxyInteractive && !controller.busy
+                            onClicked: (mouse) => {
+                                if (mouse.button === Qt.RightButton) {
+                                    controller.testSingleNodeDelay(cellWrap.nodeName)
+                                } else {
+                                    controller.selectProxyNode(controller.selectedGroupName, cellWrap.nodeName)
+                                }
+                            }
+                        }
 
-                                visible: matchesFilter
-                                width: matchesFilter ? nodeGridHost.cardW : 0
-                                height: matchesFilter ? 76 : 0
-                                highlighted: Boolean(model.selected)
-                                interactive: controller.proxyInteractive
-                                hovered: cardMouse.containsMouse
-                                customRadius: 12
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 13
+                            anchors.rightMargin: 12
+                            anchors.topMargin: 11
+                            anchors.bottomMargin: 10
+                            spacing: 6
 
-                                MouseArea {
-                                    id: cardMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    cursorShape: controller.proxyInteractive ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    enabled: controller.proxyInteractive && !controller.busy
-                                    onClicked: (mouse) => {
-                                        if (mouse.button === Qt.RightButton) {
-                                            controller.testSingleNodeDelay(model.name)
-                                        } else {
-                                            controller.selectProxyNode(controller.selectedGroupName, model.name)
-                                        }
-                                    }
+                            // Line 1: Node Name + Selected Check Circle
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: cellWrap.nodeName
+                                    color: theme.text
+                                    font.pixelSize: theme.fontSizeBody
+                                    font.weight: cellWrap.nodeSelected ? Font.Bold : Font.Normal
+                                    elide: Text.ElideRight
                                 }
 
-                                ColumnLayout {
-                                    anchors.fill: parent
-                                    anchors.margins: 11
-                                    spacing: 8
+                                Rectangle {
+                                    visible: cellWrap.nodeSelected
+                                    Layout.preferredWidth: 18
+                                    Layout.preferredHeight: 18
+                                    radius: 9
+                                    color: theme.accentFill
 
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 6
+                                    MhIcon {
+                                        anchors.centerIn: parent
+                                        name: "check"
+                                        size: 11
+                                        strokeWidth: 2.2
+                                        color: theme.accentText
+                                    }
+                                }
+                            }
 
-                                        Rectangle {
-                                            visible: Boolean(model.selected)
-                                            Layout.preferredWidth: 7
-                                            Layout.preferredHeight: 7
-                                            radius: 3.5
-                                            color: theme.accentFill
-                                        }
+                            // Line 2: Plain Protocol Text + Colored Delay Text / Bolt Icon
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
 
-                                        Text {
-                                            Layout.fillWidth: true
-                                            text: model.name || ""
-                                            color: model.selected ? theme.accent : theme.text
-                                            font.pixelSize: theme.fontSizeBody
-                                            font.weight: model.selected ? Font.Bold : Font.Medium
-                                            elide: Text.ElideRight
-                                        }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: cellWrap.nodeType
+                                    color: theme.subtext
+                                    font.pixelSize: theme.fontSizeCaption
+                                    elide: Text.ElideRight
+                                }
 
-                                        UiControls.MhButton {
-                                            compact: true
-                                            subtleStyle: true
-                                            text: "测速"
-                                            implicitHeight: 22
-                                            leftPadding: 6
-                                            rightPadding: 6
-                                            enabled: !controller.busy && controller.proxyInteractive && controller.selectedGroupName.length > 0
-                                            onClicked: controller.testSingleNodeDelay(model.name)
-                                        }
+                                Item {
+                                    implicitWidth: Math.max(24, cellWrap.nodeDelayText.length > 0 ? Math.ceil(delayLbl.implicitWidth) + 4 : 20)
+                                    implicitHeight: 20
+
+                                    Text {
+                                        id: delayLbl
+                                        visible: cellWrap.nodeDelayText.length > 0
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: cellWrap.nodeDelayText
+                                        color: proxiesRoot.delayColorFor(cellWrap.nodeDelayLevel)
+                                        font.pixelSize: theme.fontSizeCaption
+                                        font.weight: Font.Bold
+                                        font.family: "Consolas"
                                     }
 
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 6
+                                    MhIcon {
+                                        visible: cellWrap.nodeDelayText.length === 0
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "bolt"
+                                        size: 14
+                                        color: delayMouse.containsMouse ? theme.accent : theme.faint
+                                    }
 
-                                        UiControls.MhBadge {
-                                            labelText: model.type || "Proxy"
-                                            badgeHeight: 20
-                                            horizontalPad: 7
-                                            bgColor: theme.cardSurface
-                                            textColor: theme.subtext
-                                            hasBorder: true
-                                            borderColor: theme.softBorder
-                                        }
-
-                                        Item { Layout.fillWidth: true }
-
-                                        UiControls.MhBadge {
-                                            visible: String(model.delayText || "").length > 0
-                                            labelText: model.delayText || ""
-                                            badgeHeight: 20
-                                            horizontalPad: 8
-                                            boldText: true
-                                            bgColor: proxiesRoot.delayBg(model.delayLevel)
-                                            textColor: proxiesRoot.delayFg(model.delayLevel)
-                                        }
+                                    MouseArea {
+                                        id: delayMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: controller.proxyInteractive ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        enabled: controller.proxyInteractive && !controller.busy
+                                        onClicked: controller.testSingleNodeDelay(cellWrap.nodeName)
                                     }
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Source Switcher Dropdown Popup (attached to top-left title)
+    // =========================================================================
+    Popup {
+        id: sourcePopup
+        x: 22
+        y: 52
+        width: 248
+        padding: 6
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: UiControls.MhCard {
+            elevated: true
+            customRadius: 16
+            color: theme.surface
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 2
+
+            Repeater {
+                model: [
+                    {
+                        value: "gateway",
+                        label: "旁路由网关" + (controller.hasGatewaySource && controller.gatewaySourceLabel.length > 0
+                            ? (" · " + controller.gatewaySourceLabel) : ""),
+                        icon: "router"
+                    },
+                    {
+                        value: "local",
+                        label: "本机订阅" + (controller.localSourceLabel.length > 0
+                            ? (" · " + controller.localSourceLabel) : ""),
+                        icon: "profiles"
+                    }
+                ]
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool isCur: (modelData.value === "gateway" && controller.effectiveProxySource === "gateway")
+                        || (modelData.value === "local" && controller.effectiveProxySource !== "gateway")
+                    Layout.fillWidth: true
+                    implicitHeight: 38
+                    radius: theme.rounded ? 10 : 0
+                    color: srcItemMouse.containsMouse ? theme.hover : "transparent"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 8
+
+                        MhIcon {
+                            name: modelData.icon
+                            size: 16
+                            color: isCur ? theme.accent : theme.subtext
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.label
+                            color: isCur ? theme.accent : theme.text
+                            font.pixelSize: theme.fontSizeSmall
+                            font.weight: isCur ? Font.Bold : Font.Normal
+                            elide: Text.ElideRight
+                        }
+
+                        MhIcon {
+                            visible: isCur
+                            name: "check"
+                            size: 15
+                            color: theme.accent
+                        }
+                    }
+
+                    MouseArea {
+                        id: srcItemMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            controller.setProxyViewSource(modelData.value)
+                            sourcePopup.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Overflow Menu Popup ([More] button)
+    // =========================================================================
+    Popup {
+        id: moreMenuPopup
+        x: Math.max(12, Math.floor(proxiesRoot.width - width - 22))
+        y: 52
+        width: 196
+        padding: 6
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: UiControls.MhCard {
+            elevated: true
+            customRadius: 16
+            color: theme.surface
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 2
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 36
+                radius: theme.rounded ? 10 : 0
+                color: hideBadMouse.containsMouse ? theme.hover : "transparent"
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10; anchors.rightMargin: 10
+                    spacing: 8
+                    Text { Layout.fillWidth: true; text: "仅看可用节点"; color: theme.text; font.pixelSize: theme.fontSizeSmall }
+                    MhIcon { visible: proxiesRoot.hideTimeoutNodes; name: "check"; size: 15; color: theme.accent }
+                }
+                MouseArea {
+                    id: hideBadMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        proxiesRoot.hideTimeoutNodes = !proxiesRoot.hideTimeoutNodes
+                        moreMenuPopup.close()
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 36
+                radius: theme.rounded ? 10 : 0
+                color: tunStartMouse.containsMouse ? theme.hover : "transparent"
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10; anchors.rightMargin: 10
+                    spacing: 8
+                    MhIcon { name: "shield"; size: 15; color: theme.subtext }
+                    Text { Layout.fillWidth: true; text: "启动本机 TUN"; color: theme.text; font.pixelSize: theme.fontSizeSmall }
+                }
+                MouseArea {
+                    id: tunStartMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        controller.startLocalCoreNow()
+                        moreMenuPopup.close()
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 36
+                radius: theme.rounded ? 10 : 0
+                color: refNodesMouse.containsMouse ? theme.hover : "transparent"
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10; anchors.rightMargin: 10
+                    spacing: 8
+                    MhIcon { name: "refresh"; size: 15; color: theme.subtext }
+                    Text { Layout.fillWidth: true; text: "刷新节点"; color: theme.text; font.pixelSize: theme.fontSizeSmall }
+                }
+                MouseArea {
+                    id: refNodesMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        controller.refreshAllNow()
+                        moreMenuPopup.close()
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // All Groups Quick Jump Popup
+    // =========================================================================
+    Popup {
+        id: allGroupsPopup
+        x: Math.max(12, Math.floor(proxiesRoot.width - width - 22))
+        y: 102
+        width: 240
+        height: Math.max(80, Math.min(320, controller.proxyGroupModel.count * 38 + 16))
+        padding: 6
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: UiControls.MhCard {
+            elevated: true
+            customRadius: 16
+            color: theme.surface
+        }
+
+        contentItem: ListView {
+            clip: true
+            model: controller.proxyGroupModel
+            spacing: 2
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 5 }
+
+            delegate: Rectangle {
+                readonly property bool isSel: model.name === controller.selectedGroupName
+                width: ListView.view ? ListView.view.width : 220
+                height: 36
+                radius: theme.rounded ? 10 : 0
+                color: grpPopMouse.containsMouse ? theme.hover : "transparent"
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10; anchors.rightMargin: 10
+                    spacing: 8
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: model.name || ""
+                        color: isSel ? theme.accent : theme.text
+                        font.pixelSize: theme.fontSizeSmall
+                        font.weight: isSel ? Font.Bold : Font.Normal
+                        elide: Text.ElideRight
+                    }
+
+                    MhIcon {
+                        visible: isSel
+                        name: "check"
+                        size: 15
+                        color: theme.accent
+                    }
+                }
+
+                MouseArea {
+                    id: grpPopMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        controller.selectProxyGroup(model.name)
+                        allGroupsPopup.close()
                     }
                 }
             }

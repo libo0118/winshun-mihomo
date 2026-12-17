@@ -269,6 +269,17 @@ def run_e2e(exe_path: Path, qt_dir: Path, repo_root: Path, core_dir: Path | None
                 f"Process crashed/exited after showSettings (returncode={harness.proc.returncode})"
             )
 
+            # Switch the on-demand Loader from tab 0 (Dashboard) to tab 1 (Proxies) via action
+            act_res = harness.request("action", {
+                "action": "default",
+                "item": {"id": "open-group:PROXY"},
+            })
+            assert isinstance(act_res, dict) and "effects" in act_res, act_res
+            time.sleep(0.4)
+            assert harness.proc.poll() is None, (
+                f"Process crashed/exited after Loader tab switch (returncode={harness.proc.returncode})"
+            )
+
             harness.notify("appearance", {
                 "locale": "zh",
                 "theme": "dark",

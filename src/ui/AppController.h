@@ -45,6 +45,9 @@ class AppController : public QObject {
 
     Q_PROPERTY(bool isElevated READ isElevated CONSTANT)
     Q_PROPERTY(bool standaloneMode READ standaloneMode CONSTANT)
+    Q_PROPERTY(bool hardwareAccelerated READ hardwareAccelerated CONSTANT)
+    Q_PROPERTY(int activeTab READ activeTab WRITE setActiveTab NOTIFY activeTabChanged)
+    Q_PROPERTY(QString toolsSubpage READ toolsSubpage WRITE setToolsSubpage NOTIFY toolsSubpageChanged)
     Q_PROPERTY(bool shuttingDown READ shuttingDown NOTIFY shuttingDownChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool dialogOpen READ dialogOpen WRITE setDialogOpen NOTIFY dialogOpenChanged)
@@ -134,10 +137,15 @@ public:
 
     bool isElevated() const { return m_isElevated; }
     bool standaloneMode() const { return m_standaloneMode; }
+    bool hardwareAccelerated() const { return m_hardwareAccelerated; }
+    int activeTab() const { return m_activeTab; }
+    void setActiveTab(int tabIndex);
+    QString toolsSubpage() const { return m_toolsSubpage; }
+    void setToolsSubpage(const QString& subpage);
     bool shuttingDown() const { return m_shuttingDown; }
     bool busy() const { return m_pendingTasks > 0; }
     bool dialogOpen() const { return m_dialogOpen; }
-    QString appVersion() const { return QStringLiteral("0.1.1"); }
+    QString appVersion() const { return QStringLiteral("0.2.0"); }
     QString coreVersionText() const { return m_coreVersionText; }
     bool coreBinaryAvailable() const { return m_process.executableExists(); }
     QString dataDirPath() const { return m_dataDir; }
@@ -212,6 +220,7 @@ public:
 
     // Adaptive L1/L2/L3 controls
     Q_INVOKABLE void setAdaptiveOverride(const QString& mode);
+    Q_INVOKABLE void startLocalCoreNow();
     Q_INVOKABLE void saveAdaptiveSettings(const QVariantMap& cfg);
     Q_INVOKABLE void triggerAdaptiveCheckNow(bool forceProbe = true);
     Q_INVOKABLE void addTrustedGatewayMac(const QString& mac);
@@ -246,8 +255,11 @@ public:
     Q_INVOKABLE void showWindow();
     Q_INVOKABLE void hideWindow();
     Q_INVOKABLE void setDialogOpen(bool open);
+    Q_INVOKABLE void openPage(int tabIndex, const QString& subpage = QString());
 
 signals:
+    void activeTabChanged();
+    void toolsSubpageChanged();
     void shuttingDownChanged();
     void busyChanged();
     void dialogOpenChanged();
@@ -311,7 +323,10 @@ private:
     QString m_pluginDir;
     QString m_dataDir;
     bool m_standaloneMode = false;
+    bool m_hardwareAccelerated = false;
     bool m_isElevated = false;
+    int m_activeTab = 0;
+    QString m_toolsSubpage;
     bool m_initialized = false;
     bool m_shuttingDown = false;
     bool m_shutdownDone = false;

@@ -28,7 +28,7 @@ public:
     bool validateConfig(const QString& workDir, const QString& configPath, QString* outError = nullptr) const;
     QString queryCoreVersion() const;
 
-    bool start(const QString& workDir, const QString& configPath, QString* outError = nullptr);
+    bool start(const QString& workDir, const QString& configPath, QString* outError = nullptr, int goMemLimitMiB = 40);
     void stop();
     bool isRunning() const;
     quint32 processId() const;
