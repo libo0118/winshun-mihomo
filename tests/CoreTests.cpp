@@ -373,8 +373,8 @@ rules:
     mh::RuntimeConfigRequest l3CustomOverride = l3Req;
     l3CustomOverride.customOverrideYaml = QStringLiteral("ipv6: true\nunified-delay: false\ngeodata-loader: standard\n");
     const QString mergedCustom = mh::mergeL3RuntimeConfig(baseProfile, l3CustomOverride);
-    MH_ASSERT(mergedCustom.contains(QStringLiteral("ipv6: true")));
-    MH_ASSERT(!mergedCustom.contains(QStringLiteral("ipv6: false")));
+    MH_ASSERT(mergedCustom.contains(QStringLiteral("\nipv6: true")));
+    MH_ASSERT(!mergedCustom.contains(QStringLiteral("\nipv6: false")));
     MH_ASSERT(mergedCustom.contains(QStringLiteral("unified-delay: false")));
     MH_ASSERT(!mergedCustom.contains(QStringLiteral("unified-delay: true")));
     MH_ASSERT(mergedCustom.contains(QStringLiteral("tcp-concurrent: true")));
