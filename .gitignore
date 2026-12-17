@@ -1,0 +1,12 @@
+build/
+dist/
+out/
+.vs/
+.idea/
+.vscode/
+*.user
+*.pdb
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/
