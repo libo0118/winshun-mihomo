@@ -68,8 +68,9 @@ QString formatExpireText(const SubscriptionUsage& usage)
 
 QString extractGroupMonogram(const QString& groupName)
 {
-    const QList<char32_t> codePoints = groupName.toUcs4();
-    for (const char32_t cp : codePoints) {
+    const QList<uint> codePoints = groupName.toUcs4();
+    for (const uint rawCp : codePoints) {
+        const char32_t cp = static_cast<char32_t>(rawCp);
         // Skip ASCII whitespace, control, punctuation, symbols, and astral emoji/flags
         if (cp <= 0x20 || cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F) || cp >= 0x1F000) {
             continue;
