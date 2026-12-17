@@ -537,7 +537,9 @@ ApplicationWindow {
                     onNavigateRequested: (idx) => root.openTab(idx)
                 }
 
-                ProxiesView {}
+                ProxiesView {
+                    onNavigateRequested: (idx) => root.openTab(idx)
+                }
 
                 ProfilesView {}
 

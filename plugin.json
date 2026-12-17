@@ -6,7 +6,7 @@
     "zh": "Mihomo 自适应代理",
     "en": "Mihomo Adaptive Proxy"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minWinShun": "0.25.0",
   "description": {
     "zh": "原生 Mihomo Meta 自适应代理与 FlClash 风格内嵌控制面板插件：支持 L1 旁路由自动待机、L2 同网段轻量 TUN 接力/系统代理、L3 外网自动拉起本机 TUN，内置 EasyTier 防冲突覆写、节点测速与实时速率监控。",

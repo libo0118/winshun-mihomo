@@ -45,7 +45,7 @@ struct WinHttpHandle {
 struct HttpRequestOptions {
     QString method = QStringLiteral("GET");
     QString url;
-    QString userAgent = QStringLiteral("WinShun-Mihomo/0.1.0");
+    QString userAgent = QStringLiteral("WinShun-Mihomo/0.1.1");
     QString bearerToken;
     QString proxyServer;
     bool bypassProxy = false;
@@ -309,11 +309,27 @@ HttpResponse winhttpRequest(const HttpRequestOptions& opts)
     if (opts.method.compare(QLatin1String("HEAD"), Qt::CaseInsensitive) != 0) {
         std::vector<char> chunk(opts.firstLineOnly ? 1024 : 16384);
         for (;;) {
+            DWORD toRead = static_cast<DWORD>(chunk.size());
+            if (opts.firstLineOnly) {
+                DWORD avail = 0;
+                if (!::WinHttpQueryDataAvailable(hRequest.h, &avail)) {
+                    const DWORD qErr = ::GetLastError();
+                    if (resp.body.isEmpty()) {
+                        resp.error = formatWinHttpError(qErr);
+                        return resp;
+                    }
+                    break;
+                }
+                if (avail == 0) {
+                    break;
+                }
+                toRead = std::min<DWORD>(avail, static_cast<DWORD>(chunk.size()));
+            }
             DWORD bytesRead = 0;
             if (!::WinHttpReadData(
                     hRequest.h,
                     chunk.data(),
-                    static_cast<DWORD>(chunk.size()),
+                    toRead,
                     &bytesRead)) {
                 const DWORD readErr = ::GetLastError();
                 if (resp.body.isEmpty()) {
@@ -545,6 +561,50 @@ bool MihomoApiClient::getVersion(QString* outVersion, QString* outError) const
     return true;
 }
 
+bool MihomoApiClient::getMode(QString* outMode, QString* outError) const
+{
+    const EndpointSnapshot ep = snapshotEndpoint();
+    HttpRequestOptions opts;
+    opts.method = QStringLiteral("GET");
+    opts.url = makeApiUrl(ep.host, ep.port, QStringLiteral("/configs"));
+    opts.bearerToken = ep.secret;
+    opts.bypassProxy = true;
+    opts.timeoutMs = 3000;
+
+    const HttpResponse resp = winhttpRequest(opts);
+    if (!resp.ok) {
+        if (outError) {
+            *outError = resp.error;
+        }
+        return false;
+    }
+
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(resp.body, &err);
+    if (!doc.isObject()) {
+        if (outError) {
+            *outError = QStringLiteral("解析 /configs 响应失败: %1").arg(err.errorString());
+        }
+        return false;
+    }
+
+    const QString mode = doc.object().value(QStringLiteral("mode")).toString().trimmed().toLower();
+    if (mode != QLatin1String("rule") && mode != QLatin1String("global") && mode != QLatin1String("direct")) {
+        if (outError) {
+            *outError = QStringLiteral("无效的代理模式: %1").arg(mode);
+        }
+        return false;
+    }
+
+    if (outMode) {
+        *outMode = mode;
+    }
+    if (outError) {
+        outError->clear();
+    }
+    return true;
+}
+
 bool MihomoApiClient::patchConfig(const QJsonObject& patch, QString* outError) const
 {
     const EndpointSnapshot ep = snapshotEndpoint();
@@ -578,7 +638,7 @@ bool MihomoApiClient::getTrafficOnce(quint64* outUpPerSec, quint64* outDownPerSe
     opts.url = makeApiUrl(ep.host, ep.port, QStringLiteral("/traffic"));
     opts.bearerToken = ep.secret;
     opts.bypassProxy = true;
-    opts.timeoutMs = 2500;
+    opts.timeoutMs = 1800;
     opts.firstLineOnly = true;
 
     const HttpResponse resp = winhttpRequest(opts);
@@ -635,6 +695,7 @@ ProxySnapshotResult MihomoApiClient::getProxies() const
     opts.timeoutMs = 4000;
 
     const HttpResponse resp = winhttpRequest(opts);
+    result.statusCode = resp.statusCode;
     if (!resp.ok) {
         result.error = resp.error;
         return result;
@@ -895,6 +956,7 @@ ConnectionsSnapshotResult MihomoApiClient::getConnections() const
     opts.timeoutMs = 4000;
 
     const HttpResponse resp = winhttpRequest(opts);
+    result.statusCode = resp.statusCode;
     if (!resp.ok) {
         result.error = resp.error;
         return result;

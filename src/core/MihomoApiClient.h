@@ -21,12 +21,14 @@ struct SubscriptionFetchResult {
 
 struct ProxySnapshotResult {
     bool ok = false;
+    int statusCode = 0;
     QList<ProxyGroupInfo> groups;
     QString error;
 };
 
 struct ConnectionsSnapshotResult {
     bool ok = false;
+    int statusCode = 0;
     quint64 totalUploadBytes = 0;
     quint64 totalDownloadBytes = 0;
     QList<ConnectionItem> connections;
@@ -40,6 +42,7 @@ public:
     int port() const;
 
     bool getVersion(QString* outVersion, QString* outError = nullptr) const;
+    bool getMode(QString* outMode, QString* outError = nullptr) const;
     bool patchConfig(const QJsonObject& patch, QString* outError = nullptr) const;
     bool getTrafficOnce(quint64* outUpPerSec, quint64* outDownPerSec, QString* outError = nullptr) const;
     ProxySnapshotResult getProxies() const;

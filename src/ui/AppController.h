@@ -98,6 +98,14 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantMap selectedProfileSummary READ selectedProfileSummary NOTIFY profilesChanged)
     Q_PROPERTY(QString selectedGroupName READ selectedGroupName NOTIFY proxiesChanged)
     Q_PROPERTY(int proxyGroupCount READ proxyGroupCount NOTIFY proxiesChanged)
+    Q_PROPERTY(QString proxyViewSource READ proxyViewSource NOTIFY proxiesChanged)
+    Q_PROPERTY(QString effectiveProxySource READ effectiveProxySource NOTIFY proxiesChanged)
+    Q_PROPERTY(bool hasGatewaySource READ hasGatewaySource NOTIFY proxiesChanged)
+    Q_PROPERTY(QString gatewaySourceLabel READ gatewaySourceLabel NOTIFY proxiesChanged)
+    Q_PROPERTY(QString localSourceLabel READ localSourceLabel NOTIFY proxiesChanged)
+    Q_PROPERTY(QString proxySourceText READ proxySourceText NOTIFY proxiesChanged)
+    Q_PROPERTY(bool proxyInteractive READ proxyInteractive NOTIFY proxiesChanged)
+    Q_PROPERTY(QString proxyApiError READ proxyApiError NOTIFY proxiesChanged)
     Q_PROPERTY(int connectionCount READ connectionCount NOTIFY connectionsChanged)
     Q_PROPERTY(QString connectionFilter READ connectionFilter WRITE setConnectionFilter NOTIFY connectionsChanged)
 
@@ -129,7 +137,7 @@ public:
     bool shuttingDown() const { return m_shuttingDown; }
     bool busy() const { return m_pendingTasks > 0; }
     bool dialogOpen() const { return m_dialogOpen; }
-    QString appVersion() const { return QStringLiteral("0.1.0"); }
+    QString appVersion() const { return QStringLiteral("0.1.1"); }
     QString coreVersionText() const { return m_coreVersionText; }
     bool coreBinaryAvailable() const { return m_process.executableExists(); }
     QString dataDirPath() const { return m_dataDir; }
@@ -174,6 +182,14 @@ public:
     QVariantMap selectedProfileSummary() const;
     QString selectedGroupName() const { return m_selectedGroupName; }
     int proxyGroupCount() const { return static_cast<int>(m_proxyGroups.size()); }
+    QString proxyViewSource() const { return m_proxyViewSource; }
+    QString effectiveProxySource() const { return m_effectiveProxySource; }
+    bool hasGatewaySource() const;
+    QString gatewaySourceLabel() const;
+    QString localSourceLabel() const;
+    QString proxySourceText() const;
+    bool proxyInteractive() const;
+    QString proxyApiError() const;
     int connectionCount() const { return static_cast<int>(m_filteredConnections.size()); }
     QString connectionFilter() const { return m_connectionFilter; }
     void setConnectionFilter(const QString& filter);
@@ -212,6 +228,7 @@ public:
     Q_INVOKABLE void saveProfileYaml(const QString& profileId, const QString& yamlText);
 
     // Proxies & Nodes
+    Q_INVOKABLE void setProxyViewSource(const QString& source);
     Q_INVOKABLE void selectProxyGroup(const QString& groupName);
     Q_INVOKABLE void selectProxyNode(const QString& groupName, const QString& nodeName);
     Q_INVOKABLE void testGroupDelays(const QString& groupName);
@@ -275,6 +292,8 @@ private:
     void setStatus(const QString& message, bool isError);
     void rebuildFilteredConnections();
     void syncSelectedGroupNodes();
+    void refreshLocalProfilePreview();
+    void rebuildDisplayedProxies();
 
     // WinShun JSON-RPC handlers
     void handleMessage(const QJsonValue& id, const QString& method, const QJsonObject& params, bool hasId);
@@ -313,6 +332,10 @@ private:
     QString m_adaptiveOverride = QStringLiteral("auto"); // "auto" | "force_local" | "force_standby"
     QString m_selectedProfileId;
     QString m_selectedGroupName;
+    QString m_proxyViewSource = QStringLiteral("auto"); // "auto" | "gateway" | "local"
+    QString m_effectiveProxySource = QStringLiteral("none"); // "gateway" | "local_live" | "local_preview" | "none"
+    QString m_gatewayApiError;
+    QString m_localApiError;
     QString m_connectionFilter;
     QString m_statusMessage = QStringLiteral("就绪");
     QString m_activeRuntimeConfigKind = QStringLiteral("none");
@@ -324,6 +347,10 @@ private:
     quint64 m_peakDownSpeed = 0;
     quint64 m_totalUpBytes = 0;
     quint64 m_totalDownBytes = 0;
+    QString m_lastTrafficSourceKey;
+    qint64 m_lastTrafficSampleMs = 0;
+    quint64 m_lastTrafficSampleUp = 0;
+    quint64 m_lastTrafficSampleDown = 0;
     QVariantList m_upHistory;
     QVariantList m_downHistory;
 
@@ -338,6 +365,9 @@ private:
     AdaptiveDecision m_decision;
     QList<ProfileEntry> m_profiles;
     QList<ProxyGroupInfo> m_proxyGroups;
+    QList<ProxyGroupInfo> m_gatewayProxyGroups;
+    QList<ProxyGroupInfo> m_localLiveProxyGroups;
+    QList<ProxyGroupInfo> m_localProfilePreviewGroups;
     QList<ConnectionItem> m_allConnections;
     QList<ConnectionItem> m_filteredConnections;
 
@@ -361,6 +391,7 @@ private:
     QPointer<QQuickWindow> m_window;
 
     std::atomic<bool> m_pollInFlight{false};
+    std::atomic<bool> m_pollQueued{false};
     std::atomic<bool> m_evalInFlight{false};
     std::atomic<bool> m_workerStop{false};
     std::mutex m_workerMutex;

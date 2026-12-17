@@ -12,6 +12,7 @@ Item {
     property bool flushDnsVal: true
     property bool easytierCoexistVal: true
     property var anchorsList: []
+    property int anchorSecretFocusCount: 0
 
     readonly property var netInfo: controller.detectedNetworkInfo || ({})
     readonly property var netInterfaces: Array.isArray(netInfo.interfaces) ? netInfo.interfaces : []
@@ -35,6 +36,7 @@ Item {
                 host: String(a.host || ""),
                 proxyPort: Number(a.proxyPort || 7890),
                 apiPort: Number(a.apiPort || 9090),
+                apiSecret: String(a.apiSecret || ""),
                 gatewayMac: String(a.gatewayMac || ""),
                 ssid: String(a.ssid || ""),
                 enabled: a.enabled !== undefined ? Boolean(a.enabled) : true
@@ -104,6 +106,7 @@ Item {
             host: host,
             proxyPort: isNaN(pPort) ? 7890 : pPort,
             apiPort: isNaN(aPort) ? 9090 : aPort,
+            apiSecret: newAnchorSecret.text.trim(),
             gatewayMac: "",
             ssid: "",
             enabled: true
@@ -113,7 +116,17 @@ Item {
         newAnchorHost.text = ""
         newAnchorProxyPort.text = "7890"
         newAnchorApiPort.text = "9090"
+        newAnchorSecret.text = ""
         saveSettings()
+    }
+
+    function updateAnchorSecret(idx, secretText) {
+        const next = cloneAnchors(anchorsList)
+        if (idx >= 0 && idx < next.length) {
+            next[idx].apiSecret = String(secretText || "").trim()
+            anchorsList = next
+            saveSettings()
+        }
     }
 
     function toggleAnchorEnabled(idx, val) {
@@ -140,6 +153,9 @@ Item {
         target: controller
         function onAdaptiveChanged() {
             if (!timeoutField.activeFocus && !debounceField.activeFocus
+                && !newAnchorName.activeFocus && !newAnchorHost.activeFocus
+                && !newAnchorProxyPort.activeFocus && !newAnchorApiPort.activeFocus
+                && !newAnchorSecret.activeFocus && abRoot.anchorSecretFocusCount <= 0
                 && !trustedMacsArea.fieldActiveFocus && !trustedSsidsArea.fieldActiveFocus
                 && !excludeCidrsArea.fieldActiveFocus && !bypassProcArea.fieldActiveFocus
                 && !fakeIpArea.fieldActiveFocus) {
@@ -568,10 +584,12 @@ Item {
                         Repeater {
                             model: abRoot.anchorsList
                             delegate: Rectangle {
+                                id: anchorRowCard
                                 required property var modelData
                                 required property int index
+                                readonly property bool hasSecret: String(modelData.apiSecret || "").length > 0
                                 Layout.fillWidth: true
-                                implicitHeight: 42
+                                implicitHeight: 46
                                 radius: theme.rounded ? 10 : 0
                                 color: theme.cardSurface
                                 border.width: 1
@@ -581,7 +599,7 @@ Item {
                                     anchors.fill: parent
                                     anchors.leftMargin: 10
                                     anchors.rightMargin: 8
-                                    spacing: 10
+                                    spacing: 8
 
                                     UiControls.MhCheckBox {
                                         checked: Boolean(modelData.enabled)
@@ -589,7 +607,7 @@ Item {
                                     }
 
                                     Text {
-                                        Layout.preferredWidth: 140
+                                        Layout.preferredWidth: 118
                                         text: String(modelData.name || "未命名")
                                         color: theme.text
                                         font.pixelSize: theme.fontSizeSmall
@@ -603,9 +621,41 @@ Item {
                                             + "  (代理 :" + Number(modelData.proxyPort || 7890)
                                             + " / API :" + Number(modelData.apiPort || 9090) + ")"
                                         color: theme.subtext
-                                        font.pixelSize: theme.fontSizeSmall
+                                        font.pixelSize: theme.fontSizeCaption
                                         font.family: "Consolas"
                                         elide: Text.ElideRight
+                                    }
+
+                                    UiControls.MhBadge {
+                                        labelText: anchorRowCard.hasSecret ? "已配 Secret" : "无 Secret"
+                                        badgeHeight: 20
+                                        horizontalPad: 7
+                                        bgColor: anchorRowCard.hasSecret ? theme.successBg : theme.badgeNeutralBg
+                                        textColor: anchorRowCard.hasSecret ? theme.successText : theme.badgeNeutralText
+                                    }
+
+                                    UiControls.MhTextField {
+                                        id: anchorSecretField
+                                        Layout.preferredWidth: 142
+                                        implicitHeight: 28
+                                        monoFont: true
+                                        echoMode: TextInput.Password
+                                        placeholderText: "API Secret"
+                                        text: String(modelData.apiSecret || "")
+                                        onActiveFocusChanged: {
+                                            abRoot.anchorSecretFocusCount += activeFocus ? 1 : -1
+                                            if (abRoot.anchorSecretFocusCount < 0) abRoot.anchorSecretFocusCount = 0
+                                        }
+                                        Keys.onReturnPressed: abRoot.updateAnchorSecret(index, anchorSecretField.text)
+                                        Keys.onEnterPressed: abRoot.updateAnchorSecret(index, anchorSecretField.text)
+                                    }
+
+                                    UiControls.MhButton {
+                                        compact: true
+                                        tonalStyle: true
+                                        text: "保存密钥"
+                                        enabled: !controller.busy
+                                        onClicked: abRoot.updateAnchorSecret(index, anchorSecretField.text)
                                     }
 
                                     UiControls.MhButton {
@@ -625,7 +675,7 @@ Item {
 
                             UiControls.MhTextField {
                                 id: newAnchorName
-                                Layout.preferredWidth: 140
+                                Layout.preferredWidth: 120
                                 placeholderText: "名称，如 home-gw"
                             }
                             UiControls.MhTextField {
@@ -636,17 +686,26 @@ Item {
                             }
                             UiControls.MhTextField {
                                 id: newAnchorProxyPort
-                                Layout.preferredWidth: 80
+                                Layout.preferredWidth: 68
                                 monoFont: true
                                 text: "7890"
                                 placeholderText: "代理端口"
                             }
                             UiControls.MhTextField {
                                 id: newAnchorApiPort
-                                Layout.preferredWidth: 80
+                                Layout.preferredWidth: 68
                                 monoFont: true
                                 text: "9090"
                                 placeholderText: "API 端口"
+                            }
+                            UiControls.MhTextField {
+                                id: newAnchorSecret
+                                Layout.preferredWidth: 138
+                                monoFont: true
+                                echoMode: TextInput.Password
+                                placeholderText: "API Secret (可选)"
+                                Keys.onReturnPressed: abRoot.addAnchor()
+                                Keys.onEnterPressed: abRoot.addAnchor()
                             }
                             UiControls.MhButton {
                                 tonalStyle: true

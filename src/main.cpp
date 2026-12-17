@@ -196,7 +196,7 @@ int main(int argc, char* argv[])
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("MihomoPlugin"));
     QCoreApplication::setOrganizationName(QStringLiteral("libo0118"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.1"));
     app.setWindowIcon(QIcon(QStringLiteral(":/mh/icon.png")));
     app.setQuitOnLastWindowClosed(standalone);
 

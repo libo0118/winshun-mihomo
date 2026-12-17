@@ -5,7 +5,12 @@ import QtQuick.Layouts
 Item {
     id: proxiesRoot
 
+    signal navigateRequested(int tabIndex)
+
     property string searchKeyword: ""
+
+    readonly property bool isPreviewMode: controller.effectiveProxySource === "local_preview"
+    readonly property bool hasApiErr: String(controller.proxyApiError || "").length > 0
 
     function delayBg(level) {
         if (level === "good") return theme.successBg
@@ -26,7 +31,98 @@ Item {
         anchors.margins: 16
         spacing: 12
 
-        // Top Proxy Group Horizontal Pill Tabs
+        // Top Source Switcher Bar (Gateway vs Local Profile)
+        UiControls.MhCard {
+            Layout.fillWidth: true
+            implicitHeight: sourceBarRow.implicitHeight + 18
+
+            RowLayout {
+                id: sourceBarRow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 10
+
+                UiControls.MhSegmentedBar {
+                    Layout.preferredWidth: Math.min(440, Math.max(280, proxiesRoot.width * 0.44))
+                    compact: true
+                    enabled: !controller.busy
+                    currentValue: controller.effectiveProxySource === "gateway" ? "gateway" : "local"
+                    options: [
+                        {
+                            value: "gateway",
+                            label: "旁路由网关" + (controller.hasGatewaySource && controller.gatewaySourceLabel.length > 0
+                                ? (" · " + controller.gatewaySourceLabel)
+                                : "")
+                        },
+                        {
+                            value: "local",
+                            label: "本机订阅" + (controller.localSourceLabel.length > 0
+                                ? (" · " + controller.localSourceLabel)
+                                : "")
+                        }
+                    ]
+                    onActivated: (val) => controller.setProxyViewSource(val)
+                }
+
+                UiControls.MhBadge {
+                    visible: !proxiesRoot.isPreviewMode && String(controller.proxySourceText || "").length > 0
+                    labelText: controller.proxySourceText || ""
+                    maxLabelWidth: 210
+                    hasBorder: true
+                    boldText: true
+                    dotColor: controller.proxyInteractive
+                        ? "#10B981"
+                        : (proxiesRoot.hasApiErr ? theme.danger : theme.warningText)
+                    bgColor: controller.proxyInteractive
+                        ? theme.successBg
+                        : (proxiesRoot.hasApiErr
+                            ? theme.withAlpha(theme.danger, theme.dark ? 0.20 : 0.10)
+                            : theme.infoBg)
+                    borderColor: controller.proxyInteractive
+                        ? theme.successBorder
+                        : (proxiesRoot.hasApiErr ? theme.withAlpha(theme.danger, 0.50) : theme.infoBorder)
+                    textColor: controller.proxyInteractive
+                        ? theme.successText
+                        : (proxiesRoot.hasApiErr ? theme.danger : theme.infoText)
+                }
+
+                UiControls.MhBadge {
+                    visible: proxiesRoot.isPreviewMode
+                    labelText: "订阅预览（内核待机）"
+                    hasBorder: true
+                    boldText: true
+                    bgColor: theme.warningBg
+                    borderColor: theme.warningBorder
+                    textColor: theme.warningText
+                }
+
+                Item { Layout.fillWidth: true }
+
+                UiControls.MhButton {
+                    visible: proxiesRoot.isPreviewMode
+                    compact: true
+                    primaryStyle: true
+                    pill: true
+                    text: "启动本机 TUN"
+                    enabled: !controller.busy
+                    onClicked: controller.setAdaptiveOverride("force_local")
+                }
+
+                UiControls.MhButton {
+                    visible: proxiesRoot.hasApiErr
+                    compact: true
+                    dangerStyle: true
+                    pill: true
+                    text: "填写 API Secret"
+                    onClicked: proxiesRoot.navigateRequested(3)
+                }
+            }
+        }
+
+        // Proxy Group Horizontal Pill Tabs
         UiControls.MhCard {
             Layout.fillWidth: true
             Layout.preferredHeight: 62
@@ -54,8 +150,10 @@ Item {
                         Text {
                             visible: controller.proxyGroupModel.count === 0
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "暂无可用代理组（核心启动或旁路由 API 可达后自动加载）"
-                            color: theme.faint
+                            text: proxiesRoot.hasApiErr
+                                ? ("旁路由 API 错误：" + controller.proxyApiError)
+                                : "暂无可用代理组（可切换上方数据源或导入订阅配置）"
+                            color: proxiesRoot.hasApiErr ? theme.danger : theme.faint
                             font.pixelSize: theme.fontSizeSmall
                         }
 
@@ -132,7 +230,7 @@ Item {
                     primaryStyle: true
                     pill: true
                     text: "一键测速"
-                    enabled: !controller.busy && controller.selectedGroupName.length > 0
+                    enabled: !controller.busy && controller.proxyInteractive && controller.selectedGroupName.length > 0
                     onClicked: controller.testGroupDelays(controller.selectedGroupName)
                 }
             }
@@ -160,12 +258,14 @@ Item {
             }
 
             Text {
-                text: "左键切换节点 · 右键或点测速检测单节点延迟"
+                Layout.fillWidth: true
+                text: controller.proxyInteractive
+                    ? "左键切换节点 · 右键或点测速检测延迟"
+                    : "当前为导入订阅离线预览 · 可切至旁路由网关或启动本机 TUN 进行实时测速与切换"
                 color: theme.faint
                 font.pixelSize: theme.fontSizeCaption
+                elide: Text.ElideRight
             }
-
-            Item { Layout.fillWidth: true }
 
             UiControls.MhTextField {
                 id: nodeSearch
@@ -186,21 +286,61 @@ Item {
 
                 ColumnLayout {
                     anchors.centerIn: parent
+                    width: Math.max(240, Math.min(parent.width - 48, 520))
                     spacing: 10
 
                     Text {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: "当前策略组暂无节点"
-                        color: theme.text
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        text: proxiesRoot.hasApiErr ? "无法拉取旁路由代理节点" : "当前策略组暂无节点"
+                        color: proxiesRoot.hasApiErr ? theme.danger : theme.text
                         font.pixelSize: theme.fontSizeSection
-                        font.weight: Font.DemiBold
+                        font.weight: Font.Bold
                     }
 
                     Text {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: "请先在「配置订阅」中导入配置并启动代理，或确保旁路由控制 API 可达"
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        text: proxiesRoot.hasApiErr
+                            ? controller.proxyApiError
+                            : "请先在「配置订阅」中导入订阅或本地 YAML，或切换到可达的旁路由网关"
                         color: theme.subtext
                         font.pixelSize: theme.fontSizeSmall
+                    }
+
+                    RowLayout {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.topMargin: 4
+                        spacing: 10
+
+                        UiControls.MhButton {
+                            visible: proxiesRoot.hasApiErr
+                            primaryStyle: true
+                            text: "去填写 API Secret"
+                            onClicked: proxiesRoot.navigateRequested(3)
+                        }
+
+                        UiControls.MhButton {
+                            visible: proxiesRoot.hasApiErr
+                            tonalStyle: true
+                            text: "查看本机订阅节点"
+                            onClicked: controller.setProxyViewSource("local")
+                        }
+
+                        UiControls.MhButton {
+                            visible: !proxiesRoot.hasApiErr
+                            primaryStyle: true
+                            text: "前往导入订阅"
+                            onClicked: proxiesRoot.navigateRequested(2)
+                        }
+
+                        UiControls.MhButton {
+                            visible: !proxiesRoot.hasApiErr && controller.hasGatewaySource && controller.effectiveProxySource !== "gateway"
+                            tonalStyle: true
+                            text: "切至旁路由网关"
+                            onClicked: controller.setProxyViewSource("gateway")
+                        }
                     }
                 }
             }
@@ -216,6 +356,7 @@ Item {
                 Item {
                     id: nodeGridHost
                     width: nodeScroll.availableWidth
+                    height: Math.max(nodeScroll.availableHeight, nodeFlow.implicitHeight + 12)
                     implicitHeight: nodeFlow.implicitHeight + 12
 
                     readonly property int cols: width >= 740 ? 3 : 2
@@ -242,7 +383,7 @@ Item {
                                 width: matchesFilter ? nodeGridHost.cardW : 0
                                 height: matchesFilter ? 76 : 0
                                 highlighted: Boolean(model.selected)
-                                interactive: true
+                                interactive: controller.proxyInteractive
                                 hovered: cardMouse.containsMouse
                                 customRadius: 12
 
@@ -251,7 +392,8 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    cursorShape: Qt.PointingHandCursor
+                                    cursorShape: controller.proxyInteractive ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    enabled: controller.proxyInteractive && !controller.busy
                                     onClicked: (mouse) => {
                                         if (mouse.button === Qt.RightButton) {
                                             controller.testSingleNodeDelay(model.name)
@@ -294,7 +436,7 @@ Item {
                                             implicitHeight: 22
                                             leftPadding: 6
                                             rightPadding: 6
-                                            enabled: !controller.busy
+                                            enabled: !controller.busy && controller.proxyInteractive && controller.selectedGroupName.length > 0
                                             onClicked: controller.testSingleNodeDelay(model.name)
                                         }
                                     }

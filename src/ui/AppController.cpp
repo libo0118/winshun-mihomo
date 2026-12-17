@@ -373,6 +373,90 @@ QString encodeNodeActionId(const QString& groupName, const QString& nodeName)
         QString::fromLatin1(QUrl::toPercentEncoding(nodeName)));
 }
 
+struct GatewayEndpointInfo {
+    bool valid = false;
+    QString name;
+    QString host;
+    int apiPort = 9090;
+    QString apiSecret;
+};
+
+GatewayEndpointInfo resolveGatewayEndpoint(
+    const AdaptiveSettings& adaptive,
+    const AdaptiveDecision& decision,
+    const NetworkEnvironmentSnapshot& netEnv)
+{
+    GatewayEndpointInfo info;
+    const QString activeHost = decision.activeAnchorHost.trimmed();
+    if (!activeHost.isEmpty()) {
+        const SideRouterAnchor* matched = nullptr;
+        for (const SideRouterAnchor& a : adaptive.sideRouters) {
+            if (a.host.trimmed() == activeHost) {
+                if (a.enabled) {
+                    matched = &a;
+                    break;
+                }
+                if (!matched) {
+                    matched = &a;
+                }
+            }
+        }
+        info.valid = true;
+        info.host = activeHost;
+        if (matched) {
+            info.name = matched->name.trimmed().isEmpty() ? activeHost : matched->name.trimmed();
+            info.apiPort = matched->apiPort > 0 ? matched->apiPort : 9090;
+            info.apiSecret = matched->apiSecret;
+            return info;
+        }
+        info.name = decision.activeAnchorName.trimmed().isEmpty() ? activeHost : decision.activeAnchorName.trimmed();
+        for (const SideRouterProbeResult& pr : netEnv.probes) {
+            if (pr.host.trimmed() == activeHost && pr.apiPort > 0) {
+                info.apiPort = pr.apiPort;
+                break;
+            }
+        }
+        return info;
+    }
+
+    for (const SideRouterProbeResult& pr : netEnv.probes) {
+        if (!pr.sameSubnet || (!pr.proxyReachable && !pr.apiReachable)) {
+            continue;
+        }
+        for (const SideRouterAnchor& a : adaptive.sideRouters) {
+            if (a.enabled && a.host.trimmed() == pr.host.trimmed()) {
+                info.valid = true;
+                info.host = a.host.trimmed();
+                info.name = a.name.trimmed().isEmpty() ? info.host : a.name.trimmed();
+                info.apiPort = a.apiPort > 0 ? a.apiPort : (pr.apiPort > 0 ? pr.apiPort : 9090);
+                info.apiSecret = a.apiSecret;
+                return info;
+            }
+        }
+    }
+    return info;
+}
+
+QString formatGatewayApiError(const GatewayEndpointInfo& gw, int statusCode, const QString& rawError)
+{
+    if (statusCode == 401) {
+        return QStringLiteral("旁路由 API (%1:%2) 返回 401 未授权，请在「智能自适应」中填写该旁路由的 API Secret")
+            .arg(gw.host)
+            .arg(gw.apiPort);
+    }
+    if (statusCode > 0) {
+        return QStringLiteral("旁路由 API (%1:%2) 返回 HTTP %3%4")
+            .arg(gw.host)
+            .arg(gw.apiPort)
+            .arg(statusCode)
+            .arg(rawError.trimmed().isEmpty() ? QString() : QStringLiteral("：%1").arg(rawError.trimmed()));
+    }
+    const QString detail = rawError.trimmed().isEmpty()
+        ? QStringLiteral("连接超时或控制器端口未开放")
+        : rawError.trimmed();
+    return QStringLiteral("无法连接旁路由 API (%1:%2)：%3").arg(gw.host).arg(gw.apiPort).arg(detail);
+}
+
 bool decodeNodeActionId(const QString& itemId, QString* outGroup, QString* outNode)
 {
     if (!itemId.startsWith(QLatin1String("select-node:"))) {
@@ -463,7 +547,8 @@ AppController::AppController(
             return;
         }
         const bool visible = m_window && m_window->isVisible();
-        if (visible || m_coreRunning) {
+        const bool needBackgroundPrefetch = (hasGatewaySource() && m_gatewayProxyGroups.isEmpty() && m_gatewayApiError.isEmpty());
+        if (visible || m_coreRunning || needBackgroundPrefetch) {
             pollTelemetryAsync();
         }
     });
@@ -739,6 +824,79 @@ void AppController::setConnectionFilter(const QString& filter)
     emit connectionsChanged();
 }
 
+bool AppController::hasGatewaySource() const
+{
+    return resolveGatewayEndpoint(m_adaptive, m_decision, m_lastNetEnv).valid;
+}
+
+QString AppController::gatewaySourceLabel() const
+{
+    const GatewayEndpointInfo gw = resolveGatewayEndpoint(m_adaptive, m_decision, m_lastNetEnv);
+    return gw.valid ? gw.name : QString();
+}
+
+QString AppController::localSourceLabel() const
+{
+    for (const ProfileEntry& p : m_profiles) {
+        if (p.id == m_selectedProfileId) {
+            return p.name;
+        }
+    }
+    if (!m_profiles.isEmpty()) {
+        return m_profiles.first().name;
+    }
+    return {};
+}
+
+QString AppController::proxySourceText() const
+{
+    if (m_effectiveProxySource == QLatin1String("gateway")) {
+        const GatewayEndpointInfo gw = resolveGatewayEndpoint(m_adaptive, m_decision, m_lastNetEnv);
+        if (!gw.valid) {
+            return QStringLiteral("旁路由不可达");
+        }
+        if (!m_gatewayApiError.isEmpty()) {
+            return QStringLiteral("旁路由连接异常");
+        }
+        if (m_gatewayProxyGroups.isEmpty()) {
+            return QStringLiteral("旁路由 · %1（加载中）").arg(gw.name);
+        }
+        return QStringLiteral("旁路由实时 · %1").arg(gw.name);
+    }
+    if (m_effectiveProxySource == QLatin1String("local_live")) {
+        return QStringLiteral("本机核心实时");
+    }
+    if (m_effectiveProxySource == QLatin1String("local_preview")) {
+        return QStringLiteral("订阅预览（内核待机）");
+    }
+    return QStringLiteral("暂无可用节点源");
+}
+
+bool AppController::proxyInteractive() const
+{
+    if (m_effectiveProxySource == QLatin1String("local_live")) {
+        return true;
+    }
+    if (m_effectiveProxySource == QLatin1String("gateway")) {
+        return m_gatewayApiError.isEmpty() && !m_gatewayProxyGroups.isEmpty();
+    }
+    return false;
+}
+
+QString AppController::proxyApiError() const
+{
+    if (m_effectiveProxySource == QLatin1String("gateway")) {
+        if (!hasGatewaySource()) {
+            return QStringLiteral("当前网络未检测到可达的旁路由网关");
+        }
+        return m_gatewayApiError;
+    }
+    if (m_effectiveProxySource == QLatin1String("local_live")) {
+        return m_localApiError;
+    }
+    return {};
+}
+
 // ============================================================================
 // Worker Thread & Lifecycle
 // ============================================================================
@@ -923,6 +1081,9 @@ void AppController::showWindow()
         m_window->raise();
         m_window->requestActivate();
     }
+    mutateWorkerState(this, [](WorkerControllerState& st) {
+        st.pollCounter = 0;
+    });
     pollTelemetryAsync();
 }
 
@@ -1163,6 +1324,7 @@ void AppController::loadAllState()
     emit profilesChanged();
     emit adaptiveChanged();
     emit runtimeChanged();
+    refreshLocalProfilePreview();
 }
 
 void AppController::saveSettings() const
@@ -1612,10 +1774,19 @@ void AppController::applyAdaptiveDecisionOnWorker(const AdaptiveDecision& next, 
         self->m_activeRuntimeConfigKind = newConfigKind;
         self->m_activeRelayEndpoint = newSignature;
 
+        if (!coreNowRunning || newConfigKind != QLatin1String("l3_full")) {
+            self->m_localLiveProxyGroups.clear();
+            self->m_localApiError.clear();
+        }
+
         if (!coreNowRunning) {
             self->m_lastUpSpeed = 0;
             self->m_lastDownSpeed = 0;
             self->m_coreMemoryMb = 0.0;
+            self->m_lastTrafficSourceKey.clear();
+            self->m_lastTrafficSampleMs = 0;
+            self->m_lastTrafficSampleUp = 0;
+            self->m_lastTrafficSampleDown = 0;
             self->m_allConnections.clear();
             self->rebuildFilteredConnections();
             emit self->connectionsChanged();
@@ -1634,6 +1805,7 @@ void AppController::applyAdaptiveDecisionOnWorker(const AdaptiveDecision& next, 
             self->setStatus(next.reason, false);
         }
 
+        self->rebuildDisplayedProxies();
         emit self->adaptiveChanged();
         emit self->runtimeChanged();
 
@@ -1642,9 +1814,13 @@ void AppController::applyAdaptiveDecisionOnWorker(const AdaptiveDecision& next, 
                 QStringLiteral("Mihomo 已切换至 %1：%2").arg(next.tierBadge, next.reason));
         }
 
-        if (coreNowRunning) {
-            QTimer::singleShot(350, self.data(), [self]() {
-                if (self && !self->m_shuttingDown && self->m_coreRunning) {
+        const int pollDelayMs = coreNowRunning ? 350 : 150;
+        if (coreNowRunning || self->hasGatewaySource()) {
+            mutateWorkerState(self.data(), [](WorkerControllerState& st) {
+                st.pollCounter = 0;
+            });
+            QTimer::singleShot(pollDelayMs, self.data(), [self]() {
+                if (self && !self->m_shuttingDown) {
                     self->pollTelemetryAsync();
                 }
             });
@@ -1658,38 +1834,32 @@ void AppController::applyAdaptiveDecisionOnWorker(const AdaptiveDecision& next, 
 
 void AppController::pollTelemetryAsync()
 {
-    if (m_shuttingDown || m_pollInFlight.exchange(true, std::memory_order_acq_rel)) {
+    if (m_shuttingDown) {
+        return;
+    }
+    if (m_pollInFlight.exchange(true, std::memory_order_acq_rel)) {
+        m_pollQueued.store(true, std::memory_order_release);
         return;
     }
 
     const bool windowVisible = m_window && m_window->isVisible();
-    const bool needInitialGroups = m_proxyGroups.isEmpty();
-    const QString activeAnchorHost = m_decision.activeAnchorHost;
-    int sideApiPort = 0;
-    for (const SideRouterAnchor& a : m_adaptive.sideRouters) {
-        if (a.enabled && a.host == activeAnchorHost && a.apiPort > 0) {
-            sideApiPort = a.apiPort;
-            break;
-        }
-    }
-    if (sideApiPort <= 0 && !activeAnchorHost.isEmpty()) {
-        for (const SideRouterProbeResult& pr : m_lastNetEnv.probes) {
-            if (pr.host == activeAnchorHost && pr.apiReachable && pr.apiPort > 0) {
-                sideApiPort = pr.apiPort;
-                break;
-            }
-        }
-    }
+    const GatewayEndpointInfo gw = resolveGatewayEndpoint(m_adaptive, m_decision, m_lastNetEnv);
+    const QString viewSource = m_proxyViewSource;
+    const QString activeConfigKind = m_activeRuntimeConfigKind;
+    const bool localLiveEmpty = m_localLiveProxyGroups.isEmpty();
+    const bool gwEmpty = m_gatewayProxyGroups.isEmpty();
 
     int pollRound = 0;
     mutateWorkerState(this, [&pollRound](WorkerControllerState& st) {
         pollRound = ++st.pollCounter;
     });
-    const bool shouldFetchProxies = needInitialGroups || (pollRound % 3 == 1);
+    const bool periodicProxyTick = (pollRound % 3 == 1);
 
     const QPointer<AppController> self(this);
-    enqueueTask([this, self, windowVisible, shouldFetchProxies, activeAnchorHost, sideApiPort]() {
+    enqueueTask([this, self, windowVisible, gw, viewSource, activeConfigKind,
+                 localLiveEmpty, gwEmpty, periodicProxyTick]() {
         if (m_workerStop.load(std::memory_order_acquire)) {
+            m_pollQueued.store(false, std::memory_order_release);
             m_pollInFlight.store(false, std::memory_order_release);
             return;
         }
@@ -1700,47 +1870,97 @@ void AppController::pollTelemetryAsync()
             ? (static_cast<double>(m_process.workingSetBytes()) / (1024.0 * 1024.0))
             : 0.0;
 
+        const bool localIsL3 = running && (activeConfigKind == QLatin1String("l3_full"));
+
         quint64 upSpeed = 0;
         quint64 downSpeed = 0;
         bool hasTraffic = false;
+        bool gotSideMode = false;
+        QString sideMode;
 
         ConnectionsSnapshotResult connsRes;
-        ProxySnapshotResult proxiesRes;
+        bool fetchedLocalProxies = false;
+        ProxySnapshotResult localProxiesRes;
+        bool fetchedGwProxies = false;
+        ProxySnapshotResult gwProxiesRes;
+
+        const bool shouldFetchLocalProxies = localIsL3 && (localLiveEmpty || (windowVisible && periodicProxyTick));
+        const bool shouldFetchGwProxies = gw.valid && (
+            gwEmpty
+            || (windowVisible && periodicProxyTick && (!localIsL3 || viewSource == QLatin1String("gateway"))));
+        const bool needInitialGroups = (localIsL3 && localLiveEmpty) || (gw.valid && gwEmpty);
+
+        QString trafficSourceKey;
 
         if (running) {
-            hasTraffic = m_api.getTrafficOnce(&upSpeed, &downSpeed);
-            if (windowVisible) {
-                connsRes = m_api.getConnections();
-                if (shouldFetchProxies) {
-                    proxiesRes = m_api.getProxies();
+            trafficSourceKey = QStringLiteral("local");
+            // 1. Always fetch /proxies FIRST (~5ms) so UI shows groups/nodes immediately
+            if (shouldFetchLocalProxies) {
+                fetchedLocalProxies = true;
+                localProxiesRes = m_api.getProxies();
+            }
+            if (shouldFetchGwProxies || (!localIsL3 && windowVisible && gw.valid)) {
+                MihomoApiClient sideApi;
+                sideApi.configure(gw.host, gw.apiPort, gw.apiSecret);
+                if (shouldFetchGwProxies) {
+                    fetchedGwProxies = true;
+                    gwProxiesRes = sideApi.getProxies();
+                }
+                if (!localIsL3 && windowVisible) {
+                    gotSideMode = sideApi.getMode(&sideMode);
                 }
             }
-        } else if (windowVisible && shouldFetchProxies && !activeAnchorHost.isEmpty() && sideApiPort > 0) {
-            // Read-only group display from active side-router :9090 (never mutates side-router)
+            // 2. Fetch /connections (~5ms) and compute speeds from cumulative totals delta
+            if (windowVisible) {
+                connsRes = m_api.getConnections();
+                if (!connsRes.ok && !needInitialGroups) {
+                    hasTraffic = m_api.getTrafficOnce(&upSpeed, &downSpeed);
+                }
+            }
+        } else if (gw.valid) {
+            trafficSourceKey = QStringLiteral("gw:%1:%2").arg(gw.host).arg(gw.apiPort);
             MihomoApiClient sideApi;
-            sideApi.configure(activeAnchorHost, sideApiPort, QString());
-            proxiesRes = sideApi.getProxies();
+            sideApi.configure(gw.host, gw.apiPort, gw.apiSecret);
+            // 1. Always fetch /proxies FIRST (~5ms)
+            if (shouldFetchGwProxies) {
+                fetchedGwProxies = true;
+                gwProxiesRes = sideApi.getProxies();
+            }
+            // 2. Fetch /connections (~5ms) & /configs mode (~3ms) when visible
+            if (windowVisible) {
+                connsRes = sideApi.getConnections();
+                gotSideMode = sideApi.getMode(&sideMode);
+                if (!connsRes.ok && !needInitialGroups) {
+                    hasTraffic = sideApi.getTrafficOnce(&upSpeed, &downSpeed);
+                }
+            }
         }
 
+        const qint64 sampleEpochMs = QDateTime::currentMSecsSinceEpoch();
         const SystemProxyState sysState = readSystemProxyState();
 
         if (m_workerStop.load(std::memory_order_acquire)) {
+            m_pollQueued.store(false, std::memory_order_release);
             m_pollInFlight.store(false, std::memory_order_release);
             return;
         }
 
         QMetaObject::invokeMethod(this, [self, appMemMb, coreMemMb, running, hasTraffic, upSpeed, downSpeed,
-                                         connsRes = std::move(connsRes), proxiesRes = std::move(proxiesRes),
+                                         gotSideMode, sideMode, gw, trafficSourceKey, sampleEpochMs,
+                                         connsRes = std::move(connsRes),
+                                         fetchedLocalProxies, localProxiesRes = std::move(localProxiesRes),
+                                         fetchedGwProxies, gwProxiesRes = std::move(gwProxiesRes),
                                          sysEnabled = sysState.enabled]() {
             if (!self) {
                 return;
             }
             self->m_pollInFlight.store(false, std::memory_order_release);
+            const bool runAgain = self->m_pollQueued.exchange(false, std::memory_order_acq_rel);
             if (self->m_shuttingDown) {
                 return;
             }
 
-            const bool runtimeChangedFlag = (self->m_coreRunning != running) || (self->m_sysProxyActive != sysEnabled);
+            bool runtimeChangedFlag = (self->m_coreRunning != running) || (self->m_sysProxyActive != sysEnabled);
             self->m_coreRunning = running;
             if (!running) {
                 self->m_tunActive = false;
@@ -1750,14 +1970,46 @@ void AppController::pollTelemetryAsync()
             self->m_appMemoryMb = appMemMb;
             self->m_coreMemoryMb = coreMemMb;
 
-            if (running && hasTraffic) {
+            if (connsRes.ok) {
+                self->m_totalUpBytes = connsRes.totalUploadBytes;
+                self->m_totalDownBytes = connsRes.totalDownloadBytes;
+                self->m_allConnections = connsRes.connections;
+                self->rebuildFilteredConnections();
+                emit self->connectionsChanged();
+
+                const bool sameSource = !trafficSourceKey.isEmpty()
+                    && (self->m_lastTrafficSourceKey == trafficSourceKey);
+                const qint64 dtMs = sampleEpochMs - self->m_lastTrafficSampleMs;
+                if (sameSource && self->m_lastTrafficSampleMs > 0 && dtMs >= 200
+                    && connsRes.totalUploadBytes >= self->m_lastTrafficSampleUp
+                    && connsRes.totalDownloadBytes >= self->m_lastTrafficSampleDown) {
+                    const double dtSec = static_cast<double>(dtMs) / 1000.0;
+                    const quint64 calcUp = static_cast<quint64>(
+                        static_cast<double>(connsRes.totalUploadBytes - self->m_lastTrafficSampleUp) / dtSec);
+                    const quint64 calcDown = static_cast<quint64>(
+                        static_cast<double>(connsRes.totalDownloadBytes - self->m_lastTrafficSampleDown) / dtSec);
+                    self->m_lastUpSpeed = calcUp;
+                    self->m_lastDownSpeed = calcDown;
+                    self->m_peakUpSpeed = std::max(self->m_peakUpSpeed, calcUp);
+                    self->m_peakDownSpeed = std::max(self->m_peakDownSpeed, calcDown);
+                } else {
+                    self->m_lastUpSpeed = 0;
+                    self->m_lastDownSpeed = 0;
+                }
+                self->m_lastTrafficSourceKey = trafficSourceKey;
+                self->m_lastTrafficSampleMs = sampleEpochMs;
+                self->m_lastTrafficSampleUp = connsRes.totalUploadBytes;
+                self->m_lastTrafficSampleDown = connsRes.totalDownloadBytes;
+            } else if (hasTraffic) {
                 self->m_lastUpSpeed = upSpeed;
                 self->m_lastDownSpeed = downSpeed;
                 self->m_peakUpSpeed = std::max(self->m_peakUpSpeed, upSpeed);
                 self->m_peakDownSpeed = std::max(self->m_peakDownSpeed, downSpeed);
-            } else if (!running) {
+            } else if (!running && !gw.valid) {
                 self->m_lastUpSpeed = 0;
                 self->m_lastDownSpeed = 0;
+                self->m_lastTrafficSourceKey.clear();
+                self->m_lastTrafficSampleMs = 0;
             }
 
             if (self->m_upHistory.size() >= kHistoryCapacity) {
@@ -1770,35 +2022,59 @@ void AppController::pollTelemetryAsync()
             }
             self->m_downHistory.append(static_cast<double>(self->m_lastDownSpeed));
 
-            if (connsRes.ok) {
-                self->m_totalUpBytes = connsRes.totalUploadBytes;
-                self->m_totalDownBytes = connsRes.totalDownloadBytes;
-                self->m_allConnections = connsRes.connections;
-                self->rebuildFilteredConnections();
-                emit self->connectionsChanged();
+            if (gotSideMode && !sideMode.trimmed().isEmpty()) {
+                const QString normMode = normalizeProxyMode(sideMode);
+                if (self->m_adaptive.proxyMode != normMode) {
+                    self->m_adaptive.proxyMode = normMode;
+                    runtimeChangedFlag = true;
+                    emit self->adaptiveChanged();
+                }
             }
 
-            if (proxiesRes.ok) {
-                self->m_proxyGroups = proxiesRes.groups;
-                self->m_proxyGroupModel->setGroups(self->m_proxyGroups);
-                bool foundSel = false;
-                for (const ProxyGroupInfo& g : self->m_proxyGroups) {
-                    if (g.name == self->m_selectedGroupName) {
-                        foundSel = true;
-                        break;
-                    }
+            bool proxiesUpdated = false;
+            if (fetchedLocalProxies) {
+                proxiesUpdated = true;
+                if (localProxiesRes.ok) {
+                    self->m_localLiveProxyGroups = localProxiesRes.groups;
+                    self->m_localApiError.clear();
+                } else {
+                    self->m_localApiError = localProxiesRes.error.trimmed().isEmpty()
+                        ? QStringLiteral("无法读取本机 Mihomo 代理列表")
+                        : localProxiesRes.error.trimmed();
                 }
-                if (!foundSel && !self->m_proxyGroups.isEmpty()) {
-                    self->m_selectedGroupName = self->m_proxyGroups.first().name;
+            }
+
+            if (fetchedGwProxies) {
+                proxiesUpdated = true;
+                if (gwProxiesRes.ok) {
+                    self->m_gatewayProxyGroups = gwProxiesRes.groups;
+                    self->m_gatewayApiError.clear();
+                } else {
+                    self->m_gatewayProxyGroups.clear();
+                    self->m_gatewayApiError = formatGatewayApiError(gw, gwProxiesRes.statusCode, gwProxiesRes.error);
                 }
-                self->syncSelectedGroupNodes();
-                emit self->proxiesChanged();
+            } else if (!gw.valid && (!self->m_gatewayProxyGroups.isEmpty() || !self->m_gatewayApiError.isEmpty())) {
+                self->m_gatewayProxyGroups.clear();
+                self->m_gatewayApiError.clear();
+                proxiesUpdated = true;
+            }
+
+            if (proxiesUpdated) {
+                self->rebuildDisplayedProxies();
             }
 
             if (runtimeChangedFlag) {
                 emit self->runtimeChanged();
             }
             emit self->telemetryChanged();
+
+            if (runAgain && !self->m_shuttingDown) {
+                QTimer::singleShot(0, self.data(), [self]() {
+                    if (self && !self->m_shuttingDown) {
+                        self->pollTelemetryAsync();
+                    }
+                });
+            }
         }, Qt::QueuedConnection);
     }, false);
 }
@@ -1903,7 +2179,11 @@ void AppController::togglePrimaryRun()
 void AppController::setProxyMode(const QString& mode)
 {
     const QString norm = normalizeProxyMode(mode);
-    if (m_adaptive.proxyMode == norm && !m_coreRunning) {
+    const bool useLocalL3 = m_coreRunning && (m_activeRuntimeConfigKind == QLatin1String("l3_full"));
+    const GatewayEndpointInfo gw = resolveGatewayEndpoint(m_adaptive, m_decision, m_lastNetEnv);
+    const bool useGateway = !useLocalL3 && gw.valid;
+
+    if (m_adaptive.proxyMode == norm && !useLocalL3 && !useGateway) {
         return;
     }
     m_adaptive.proxyMode = norm;
@@ -1914,28 +2194,38 @@ void AppController::setProxyMode(const QString& mode)
     emit runtimeChanged();
     emit adaptiveChanged();
 
-    if (!m_coreRunning) {
+    if (!useLocalL3 && !useGateway) {
         setStatus(QStringLiteral("出站模式已设为：%1").arg(proxyModeDisplayName(norm)), false);
         return;
     }
 
     const QPointer<AppController> self(this);
-    enqueueTask([this, self, norm]() {
+    enqueueTask([this, self, norm, useLocalL3, gw]() {
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
         QString err;
-        const bool ok = m_api.patchConfig(QJsonObject{{QStringLiteral("mode"), norm}}, &err);
+        bool ok = false;
+        if (useLocalL3) {
+            ok = m_api.patchConfig(QJsonObject{{QStringLiteral("mode"), norm}}, &err);
+        } else {
+            MihomoApiClient sideApi;
+            sideApi.configure(gw.host, gw.apiPort, gw.apiSecret);
+            ok = sideApi.patchConfig(QJsonObject{{QStringLiteral("mode"), norm}}, &err);
+        }
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
-        QMetaObject::invokeMethod(this, [self, norm, ok, err]() {
+        QMetaObject::invokeMethod(this, [self, norm, ok, err, useLocalL3, gw]() {
             if (!self || self->m_shuttingDown) {
                 return;
             }
+            const QString target = useLocalL3
+                ? QStringLiteral("本机核心")
+                : QStringLiteral("旁路由 %1").arg(gw.name);
             const QString msg = ok
-                ? QStringLiteral("出站模式已切换为：%1").arg(proxyModeDisplayName(norm))
-                : QStringLiteral("切换出站模式失败: %1").arg(err);
+                ? QStringLiteral("%1出站模式已切换为：%2").arg(target, proxyModeDisplayName(norm))
+                : QStringLiteral("切换%1出站模式失败: %2").arg(target, err);
             self->appendLogLine(ok ? QStringLiteral("info") : QStringLiteral("error"), QStringLiteral("api"), msg);
             self->setStatus(msg, !ok);
             self->endTask();
@@ -2131,12 +2421,21 @@ void AppController::saveAdaptiveSettings(const QVariantMap& cfg)
     saveAdaptiveSettingsToDisk();
     syncNetworkWatcherState();
 
+    m_gatewayApiError.clear();
+    mutateWorkerState(this, [](WorkerControllerState& st) {
+        st.pollCounter = 0;
+    });
+    rebuildDisplayedProxies();
+
     emit settingsChanged();
     emit adaptiveChanged();
     emit runtimeChanged();
 
     setStatus(QStringLiteral("已保存自适应与内核配置，正在立即生效…"), false);
     evaluateAdaptiveAsync(false, true);
+    if (!m_adaptive.enabled && hasGatewaySource()) {
+        pollTelemetryAsync();
+    }
 }
 
 void AppController::triggerAdaptiveCheckNow(bool forceProbe)
@@ -2206,6 +2505,7 @@ void AppController::selectProfile(const QString& profileId)
     m_profileModel->setProfiles(m_profiles, m_selectedProfileId);
     emit profilesChanged();
     emit runtimeChanged();
+    refreshLocalProfilePreview();
 
     setStatus(QStringLiteral("已切换当前配置：%1").arg(name), false);
 
@@ -2295,6 +2595,7 @@ void AppController::addSubscriptionProfile(const QString& name, const QString& u
             self->m_profileModel->setProfiles(self->m_profiles, self->m_selectedProfileId);
             emit self->profilesChanged();
             emit self->runtimeChanged();
+            self->refreshLocalProfilePreview();
 
             const QString msg = QStringLiteral("已导入订阅「%1」（%2 个节点）").arg(entry.name).arg(entry.proxyCount);
             self->appendLogLine(QStringLiteral("info"), QStringLiteral("profile"), msg);
@@ -2398,6 +2699,9 @@ void AppController::updateProfileSubscription(const QString& profileId)
             self->saveProfiles();
             self->m_profileModel->setProfiles(self->m_profiles, self->m_selectedProfileId);
             emit self->profilesChanged();
+            if (targetId == self->m_selectedProfileId) {
+                self->refreshLocalProfilePreview();
+            }
 
             const QString msg = QStringLiteral("已更新订阅「%1」（%2 个节点）")
                 .arg(name).arg(self->m_profiles.at(idx).proxyCount);
@@ -2472,6 +2776,7 @@ void AppController::importLocalProfileFile()
     m_profileModel->setProfiles(m_profiles, m_selectedProfileId);
     emit profilesChanged();
     emit runtimeChanged();
+    refreshLocalProfilePreview();
 
     const QString msg = QStringLiteral("已导入本地配置「%1」（%2 个节点）").arg(entry.name).arg(entry.proxyCount);
     appendLogLine(QStringLiteral("info"), QStringLiteral("profile"), msg);
@@ -2525,6 +2830,7 @@ void AppController::createDefaultLocalProfile()
     m_profileModel->setProfiles(m_profiles, m_selectedProfileId);
     emit profilesChanged();
     emit runtimeChanged();
+    refreshLocalProfilePreview();
 
     setStatus(QStringLiteral("已创建本地配置「%1」").arg(entry.name), false);
 }
@@ -2555,6 +2861,7 @@ void AppController::deleteProfile(const QString& profileId)
     m_profileModel->setProfiles(m_profiles, m_selectedProfileId);
     emit profilesChanged();
     emit runtimeChanged();
+    refreshLocalProfilePreview();
 
     setStatus(QStringLiteral("已删除配置「%1」").arg(removed.name), false);
     if (removedActive && m_coreRunning && m_activeRuntimeConfigKind == QLatin1String("l3_full")) {
@@ -2601,6 +2908,9 @@ void AppController::saveProfileYaml(const QString& profileId, const QString& yam
     saveProfiles();
     m_profileModel->setProfiles(m_profiles, m_selectedProfileId);
     emit profilesChanged();
+    if (targetId == m_selectedProfileId) {
+        refreshLocalProfilePreview();
+    }
 
     setStatus(QStringLiteral("已保存配置「%1」（%2 个节点）")
                   .arg(m_profiles.at(idx).name).arg(m_profiles.at(idx).proxyCount), false);
@@ -2619,6 +2929,26 @@ void AppController::saveProfileYaml(const QString& profileId, const QString& yam
 // Proxies & Nodes
 // ============================================================================
 
+void AppController::setProxyViewSource(const QString& source)
+{
+    const QString low = source.trimmed().toLower();
+    const QString norm = (low == QLatin1String("gateway") || low == QLatin1String("local"))
+        ? low
+        : QStringLiteral("auto");
+    if (m_proxyViewSource != norm) {
+        m_proxyViewSource = norm;
+    }
+    rebuildDisplayedProxies();
+
+    if (m_effectiveProxySource == QLatin1String("gateway")
+        || m_effectiveProxySource == QLatin1String("local_live")) {
+        mutateWorkerState(this, [](WorkerControllerState& st) {
+            st.pollCounter = 0;
+        });
+        pollTelemetryAsync();
+    }
+}
+
 void AppController::selectProxyGroup(const QString& groupName)
 {
     if (m_selectedGroupName == groupName) {
@@ -2634,36 +2964,63 @@ void AppController::selectProxyNode(const QString& groupName, const QString& nod
     if (groupName.trimmed().isEmpty() || nodeName.trimmed().isEmpty()) {
         return;
     }
-    if (!m_coreRunning) {
-        setStatus(QStringLiteral("当前由旁路由托管，节点列表为只读展示"), false);
+    const bool useLocalLive = (m_effectiveProxySource == QLatin1String("local_live"));
+    const bool useGateway = (m_effectiveProxySource == QLatin1String("gateway"));
+    if (!useLocalLive && !useGateway) {
+        setStatus(QStringLiteral("当前为订阅离线预览，请切至「旁路由网关」或点击「启动本机 TUN」进行实时切换与测速"), false);
+        return;
+    }
+
+    const GatewayEndpointInfo gw = useGateway
+        ? resolveGatewayEndpoint(m_adaptive, m_decision, m_lastNetEnv)
+        : GatewayEndpointInfo{};
+    if (useGateway && !gw.valid) {
+        setStatus(QStringLiteral("当前网络未检测到可达的旁路由网关"), true);
         return;
     }
 
     const QPointer<AppController> self(this);
-    enqueueTask([this, self, groupName, nodeName]() {
+    enqueueTask([this, self, groupName, nodeName, useLocalLive, gw]() {
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
         QString err;
-        const bool ok = m_api.selectProxy(groupName, nodeName, &err);
+        bool ok = false;
         ProxySnapshotResult snap;
-        if (ok) {
-            snap = m_api.getProxies();
+        if (useLocalLive) {
+            ok = m_api.selectProxy(groupName, nodeName, &err);
+            if (ok) {
+                snap = m_api.getProxies();
+            }
+        } else {
+            MihomoApiClient sideApi;
+            sideApi.configure(gw.host, gw.apiPort, gw.apiSecret);
+            ok = sideApi.selectProxy(groupName, nodeName, &err);
+            if (ok) {
+                snap = sideApi.getProxies();
+            }
         }
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
-        QMetaObject::invokeMethod(this, [self, groupName, nodeName, ok, err, snap = std::move(snap)]() {
+        QMetaObject::invokeMethod(this, [self, groupName, nodeName, ok, err, useLocalLive, gw, snap = std::move(snap)]() {
             if (!self || self->m_shuttingDown) {
                 return;
             }
+            QList<ProxyGroupInfo>& targetCache = useLocalLive
+                ? self->m_localLiveProxyGroups
+                : self->m_gatewayProxyGroups;
+
             if (ok && snap.ok) {
-                self->m_proxyGroups = snap.groups;
-                self->m_proxyGroupModel->setGroups(self->m_proxyGroups);
-                self->syncSelectedGroupNodes();
-                emit self->proxiesChanged();
+                targetCache = snap.groups;
+                if (useLocalLive) {
+                    self->m_localApiError.clear();
+                } else {
+                    self->m_gatewayApiError.clear();
+                }
+                self->rebuildDisplayedProxies();
             } else if (ok) {
-                for (ProxyGroupInfo& g : self->m_proxyGroups) {
+                for (ProxyGroupInfo& g : targetCache) {
                     if (g.name == groupName) {
                         g.current = nodeName;
                         for (ProxyNodeInfo& n : g.nodes) {
@@ -2672,10 +3029,12 @@ void AppController::selectProxyNode(const QString& groupName, const QString& nod
                         break;
                     }
                 }
-                self->m_proxyGroupModel->setGroups(self->m_proxyGroups);
-                self->syncSelectedGroupNodes();
-                emit self->proxiesChanged();
+                self->rebuildDisplayedProxies();
+            } else if (!useLocalLive && err.contains(QStringLiteral("401"))) {
+                self->m_gatewayApiError = formatGatewayApiError(gw, 401, err);
+                self->rebuildDisplayedProxies();
             }
+
             const QString msg = ok
                 ? QStringLiteral("已切换「%1」-> %2").arg(groupName, nodeName)
                 : QStringLiteral("切换节点失败: %1").arg(err);
@@ -2692,28 +3051,49 @@ void AppController::testGroupDelays(const QString& groupName)
     if (targetGroup.isEmpty()) {
         return;
     }
-    if (!m_coreRunning) {
-        setStatus(QStringLiteral("本机 Mihomo 未运行，仅支持查看旁路由节点状态"), false);
+    const bool useLocalLive = (m_effectiveProxySource == QLatin1String("local_live"));
+    const bool useGateway = (m_effectiveProxySource == QLatin1String("gateway"));
+    if (!useLocalLive && !useGateway) {
+        setStatus(QStringLiteral("当前为订阅离线预览，请切至「旁路由网关」或点击「启动本机 TUN」进行实时测速"), false);
+        return;
+    }
+
+    const GatewayEndpointInfo gw = useGateway
+        ? resolveGatewayEndpoint(m_adaptive, m_decision, m_lastNetEnv)
+        : GatewayEndpointInfo{};
+    if (useGateway && !gw.valid) {
+        setStatus(QStringLiteral("当前网络未检测到可达的旁路由网关"), true);
         return;
     }
 
     const QPointer<AppController> self(this);
-    enqueueTask([this, self, targetGroup]() {
+    enqueueTask([this, self, targetGroup, useLocalLive, gw]() {
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
         QString err;
-        const QMap<QString, int> delays = m_api.testGroupDelay(
-            targetGroup, QStringLiteral("https://www.gstatic.com/generate_204"), 5000, &err);
+        QMap<QString, int> delays;
+        if (useLocalLive) {
+            delays = m_api.testGroupDelay(
+                targetGroup, QStringLiteral("https://www.gstatic.com/generate_204"), 5000, &err);
+        } else {
+            MihomoApiClient sideApi;
+            sideApi.configure(gw.host, gw.apiPort, gw.apiSecret);
+            delays = sideApi.testGroupDelay(
+                targetGroup, QStringLiteral("https://www.gstatic.com/generate_204"), 5000, &err);
+        }
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
-        QMetaObject::invokeMethod(this, [self, targetGroup, delays, err]() {
+        QMetaObject::invokeMethod(this, [self, targetGroup, delays, err, useLocalLive, gw]() {
             if (!self || self->m_shuttingDown) {
                 return;
             }
             if (!delays.isEmpty() || err.isEmpty()) {
-                for (ProxyGroupInfo& g : self->m_proxyGroups) {
+                QList<ProxyGroupInfo>& targetCache = useLocalLive
+                    ? self->m_localLiveProxyGroups
+                    : self->m_gatewayProxyGroups;
+                for (ProxyGroupInfo& g : targetCache) {
                     if (g.name == targetGroup) {
                         for (ProxyNodeInfo& n : g.nodes) {
                             const auto it = delays.constFind(n.name);
@@ -2722,10 +3102,13 @@ void AppController::testGroupDelays(const QString& groupName)
                         break;
                     }
                 }
-                self->syncSelectedGroupNodes();
-                emit self->proxiesChanged();
+                self->rebuildDisplayedProxies();
                 self->setStatus(QStringLiteral("已完成代理组「%1」延迟测试").arg(targetGroup), false);
             } else {
+                if (!useLocalLive && err.contains(QStringLiteral("401"))) {
+                    self->m_gatewayApiError = formatGatewayApiError(gw, 401, err);
+                    self->rebuildDisplayedProxies();
+                }
                 self->setStatus(QStringLiteral("代理组测速失败: %1").arg(err), true);
             }
             self->endTask();
@@ -2738,36 +3121,59 @@ void AppController::testSingleNodeDelay(const QString& nodeName)
     if (nodeName.trimmed().isEmpty()) {
         return;
     }
-    if (!m_coreRunning) {
-        setStatus(QStringLiteral("本机 Mihomo 未运行，无法执行单节点测速"), false);
+    const bool useLocalLive = (m_effectiveProxySource == QLatin1String("local_live"));
+    const bool useGateway = (m_effectiveProxySource == QLatin1String("gateway"));
+    if (!useLocalLive && !useGateway) {
+        setStatus(QStringLiteral("当前为订阅离线预览，请切至「旁路由网关」或点击「启动本机 TUN」进行实时测速"), false);
+        return;
+    }
+
+    const GatewayEndpointInfo gw = useGateway
+        ? resolveGatewayEndpoint(m_adaptive, m_decision, m_lastNetEnv)
+        : GatewayEndpointInfo{};
+    if (useGateway && !gw.valid) {
+        setStatus(QStringLiteral("当前网络未检测到可达的旁路由网关"), true);
         return;
     }
 
     const QPointer<AppController> self(this);
-    enqueueTask([this, self, nodeName]() {
+    enqueueTask([this, self, nodeName, useLocalLive, gw]() {
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
         QString err;
-        const int delay = m_api.testProxyDelay(
-            nodeName, QStringLiteral("https://www.gstatic.com/generate_204"), 5000, &err);
+        int delay = -1;
+        if (useLocalLive) {
+            delay = m_api.testProxyDelay(
+                nodeName, QStringLiteral("https://www.gstatic.com/generate_204"), 5000, &err);
+        } else {
+            MihomoApiClient sideApi;
+            sideApi.configure(gw.host, gw.apiPort, gw.apiSecret);
+            delay = sideApi.testProxyDelay(
+                nodeName, QStringLiteral("https://www.gstatic.com/generate_204"), 5000, &err);
+        }
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
-        QMetaObject::invokeMethod(this, [self, nodeName, delay]() {
+        QMetaObject::invokeMethod(this, [self, nodeName, delay, err, useLocalLive, gw]() {
             if (!self || self->m_shuttingDown) {
                 return;
             }
             const int normalized = delay > 0 ? delay : 0;
-            for (ProxyGroupInfo& g : self->m_proxyGroups) {
+            QList<ProxyGroupInfo>& targetCache = useLocalLive
+                ? self->m_localLiveProxyGroups
+                : self->m_gatewayProxyGroups;
+            for (ProxyGroupInfo& g : targetCache) {
                 for (ProxyNodeInfo& n : g.nodes) {
                     if (n.name == nodeName) {
                         n.delayMs = normalized;
                     }
                 }
             }
-            self->syncSelectedGroupNodes();
-            emit self->proxiesChanged();
+            if (!useLocalLive && normalized == 0 && err.contains(QStringLiteral("401"))) {
+                self->m_gatewayApiError = formatGatewayApiError(gw, 401, err);
+            }
+            self->rebuildDisplayedProxies();
             self->setStatus(
                 normalized > 0
                     ? QStringLiteral("节点「%1」延迟：%2 ms").arg(nodeName).arg(normalized)
@@ -2784,17 +3190,34 @@ void AppController::testSingleNodeDelay(const QString& nodeName)
 
 void AppController::closeConnection(const QString& connId)
 {
-    if (connId.trimmed().isEmpty() || !m_coreRunning) {
+    if (connId.trimmed().isEmpty()) {
         return;
     }
+    const bool useLocal = m_coreRunning;
+    const GatewayEndpointInfo gw = useLocal
+        ? GatewayEndpointInfo{}
+        : resolveGatewayEndpoint(m_adaptive, m_decision, m_lastNetEnv);
+    if (!useLocal && !gw.valid) {
+        return;
+    }
+
     const QPointer<AppController> self(this);
-    enqueueTask([this, self, connId]() {
+    enqueueTask([this, self, connId, useLocal, gw]() {
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
         QString err;
-        const bool ok = m_api.closeConnection(connId, &err);
-        const ConnectionsSnapshotResult snap = m_api.getConnections();
+        bool ok = false;
+        ConnectionsSnapshotResult snap;
+        if (useLocal) {
+            ok = m_api.closeConnection(connId, &err);
+            snap = m_api.getConnections();
+        } else {
+            MihomoApiClient sideApi;
+            sideApi.configure(gw.host, gw.apiPort, gw.apiSecret);
+            ok = sideApi.closeConnection(connId, &err);
+            snap = sideApi.getConnections();
+        }
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
@@ -2820,16 +3243,28 @@ void AppController::closeConnection(const QString& connId)
 
 void AppController::closeAllConnections()
 {
-    if (!m_coreRunning) {
+    const bool useLocal = m_coreRunning;
+    const GatewayEndpointInfo gw = useLocal
+        ? GatewayEndpointInfo{}
+        : resolveGatewayEndpoint(m_adaptive, m_decision, m_lastNetEnv);
+    if (!useLocal && !gw.valid) {
         return;
     }
+
     const QPointer<AppController> self(this);
-    enqueueTask([this, self]() {
+    enqueueTask([this, self, useLocal, gw]() {
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
         QString err;
-        const bool ok = m_api.closeAllConnections(&err);
+        bool ok = false;
+        if (useLocal) {
+            ok = m_api.closeAllConnections(&err);
+        } else {
+            MihomoApiClient sideApi;
+            sideApi.configure(gw.host, gw.apiPort, gw.apiSecret);
+            ok = sideApi.closeAllConnections(&err);
+        }
         if (m_workerStop.load(std::memory_order_acquire)) {
             return;
         }
@@ -2957,8 +3392,61 @@ void AppController::syncSelectedGroupNodes()
         m_selectedGroupName = m_proxyGroups.first().name;
         m_proxyNodeModel->setNodes(m_proxyGroups.first().nodes);
     } else {
+        m_selectedGroupName.clear();
         m_proxyNodeModel->setNodes({});
     }
+}
+
+void AppController::refreshLocalProfilePreview()
+{
+    const QString path = activeProfileFilePath();
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        m_localProfilePreviewGroups.clear();
+    } else {
+        const QString yaml = readUtf8File(path);
+        m_localProfilePreviewGroups = yaml.trimmed().isEmpty()
+            ? QList<ProxyGroupInfo>{}
+            : parseProfileProxiesFromYaml(yaml);
+    }
+    rebuildDisplayedProxies();
+}
+
+void AppController::rebuildDisplayedProxies()
+{
+    const bool localLiveAvailable = m_coreRunning && (m_activeRuntimeConfigKind == QLatin1String("l3_full"));
+    const bool gwAvailable = hasGatewaySource();
+
+    if (m_proxyViewSource == QLatin1String("gateway")) {
+        m_effectiveProxySource = QStringLiteral("gateway");
+    } else if (m_proxyViewSource == QLatin1String("local")) {
+        m_effectiveProxySource = localLiveAvailable
+            ? QStringLiteral("local_live")
+            : QStringLiteral("local_preview");
+    } else {
+        if (localLiveAvailable) {
+            m_effectiveProxySource = QStringLiteral("local_live");
+        } else if (gwAvailable) {
+            m_effectiveProxySource = QStringLiteral("gateway");
+        } else if (!m_localProfilePreviewGroups.isEmpty()) {
+            m_effectiveProxySource = QStringLiteral("local_preview");
+        } else {
+            m_effectiveProxySource = QStringLiteral("none");
+        }
+    }
+
+    if (m_effectiveProxySource == QLatin1String("gateway")) {
+        m_proxyGroups = m_gatewayProxyGroups;
+    } else if (m_effectiveProxySource == QLatin1String("local_live")) {
+        m_proxyGroups = m_localLiveProxyGroups;
+    } else if (m_effectiveProxySource == QLatin1String("local_preview")) {
+        m_proxyGroups = m_localProfilePreviewGroups;
+    } else {
+        m_proxyGroups.clear();
+    }
+
+    m_proxyGroupModel->setGroups(m_proxyGroups);
+    syncSelectedGroupNodes();
+    emit proxiesChanged();
 }
 
 // ============================================================================

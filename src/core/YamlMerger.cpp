@@ -1,5 +1,7 @@
 #include "core/YamlMerger.h"
 
+#include <QMap>
+#include <QPair>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
@@ -233,49 +235,113 @@ QSet<QString> collectTopLevelKeys(const QString& yamlText)
     return keys;
 }
 
-QString unquoteYamlScalar(const QString& raw)
+QString stripYamlInlineComment(const QString& raw)
 {
-    QString s = raw.trimmed();
-    if (s.size() >= 2
-        && ((s.startsWith(QLatin1Char('"')) && s.endsWith(QLatin1Char('"')))
-            || (s.startsWith(QLatin1Char('\'')) && s.endsWith(QLatin1Char('\''))))) {
-        s = s.mid(1, s.size() - 2);
-    }
-    return s;
-}
-
-QStringList parseInlineYamlArray(const QString& afterColon)
-{
-    QString s = afterColon.trimmed();
-    const qsizetype hashPos = s.indexOf(QLatin1String(" #"));
-    if (hashPos >= 0) {
-        s = s.left(hashPos).trimmed();
-    }
-    if (!s.startsWith(QLatin1Char('[')) || !s.endsWith(QLatin1Char(']'))) {
-        return {};
-    }
-    const QString inner = s.mid(1, s.size() - 2).trimmed();
-    if (inner.isEmpty()) {
-        return {};
-    }
-    QStringList items;
-    QString cur;
     QChar quoteChar;
-    for (qsizetype i = 0; i < inner.size(); ++i) {
-        const QChar c = inner.at(i);
+    for (qsizetype i = 0; i < raw.size(); ++i) {
+        const QChar c = raw.at(i);
         if (!quoteChar.isNull()) {
-            if (c == quoteChar && (i == 0 || inner.at(i - 1) != QLatin1Char('\\'))) {
-                quoteChar = QChar();
+            if (quoteChar == QLatin1Char('"')) {
+                if (c == QLatin1Char('\\') && i + 1 < raw.size()) {
+                    ++i;
+                } else if (c == QLatin1Char('"')) {
+                    quoteChar = QChar();
+                }
             } else {
-                cur.append(c);
+                if (c == QLatin1Char('\'')) {
+                    if (i + 1 < raw.size() && raw.at(i + 1) == QLatin1Char('\'')) {
+                        ++i;
+                    } else {
+                        quoteChar = QChar();
+                    }
+                }
             }
         } else {
             if (c == QLatin1Char('"') || c == QLatin1Char('\'')) {
                 quoteChar = c;
-            } else if (c == QLatin1Char(',')) {
+            } else if (c == QLatin1Char('#') && (i == 0 || raw.at(i - 1).isSpace())) {
+                return raw.left(i).trimmed();
+            }
+        }
+    }
+    return raw.trimmed();
+}
+
+QString unquoteYamlScalar(const QString& raw)
+{
+    QString s = stripYamlInlineComment(raw);
+    if (s.size() >= 2 && s.startsWith(QLatin1Char('"')) && s.endsWith(QLatin1Char('"'))) {
+        const QString inner = s.mid(1, s.size() - 2);
+        QString out;
+        out.reserve(inner.size());
+        for (qsizetype i = 0; i < inner.size(); ++i) {
+            const QChar c = inner.at(i);
+            if (c == QLatin1Char('\\') && i + 1 < inner.size()) {
+                const QChar next = inner.at(++i);
+                if (next == QLatin1Char('n')) {
+                    out.append(QLatin1Char('\n'));
+                } else if (next == QLatin1Char('t')) {
+                    out.append(QLatin1Char('\t'));
+                } else if (next == QLatin1Char('r')) {
+                    out.append(QLatin1Char('\r'));
+                } else {
+                    out.append(next);
+                }
+            } else {
+                out.append(c);
+            }
+        }
+        return out;
+    }
+    if (s.size() >= 2 && s.startsWith(QLatin1Char('\'')) && s.endsWith(QLatin1Char('\''))) {
+        QString inner = s.mid(1, s.size() - 2);
+        inner.replace(QStringLiteral("''"), QStringLiteral("'"));
+        return inner;
+    }
+    return s;
+}
+
+QStringList splitYamlFlowTopLevel(const QString& inner)
+{
+    QStringList parts;
+    QString cur;
+    QChar quoteChar;
+    int depth = 0;
+    for (qsizetype i = 0; i < inner.size(); ++i) {
+        const QChar c = inner.at(i);
+        if (!quoteChar.isNull()) {
+            cur.append(c);
+            if (quoteChar == QLatin1Char('"')) {
+                if (c == QLatin1Char('\\') && i + 1 < inner.size()) {
+                    cur.append(inner.at(++i));
+                } else if (c == QLatin1Char('"')) {
+                    quoteChar = QChar();
+                }
+            } else {
+                if (c == QLatin1Char('\'')) {
+                    if (i + 1 < inner.size() && inner.at(i + 1) == QLatin1Char('\'')) {
+                        cur.append(inner.at(++i));
+                    } else {
+                        quoteChar = QChar();
+                    }
+                }
+            }
+        } else {
+            if (c == QLatin1Char('"') || c == QLatin1Char('\'')) {
+                quoteChar = c;
+                cur.append(c);
+            } else if (c == QLatin1Char('[') || c == QLatin1Char('{')) {
+                ++depth;
+                cur.append(c);
+            } else if (c == QLatin1Char(']') || c == QLatin1Char('}')) {
+                if (depth > 0) {
+                    --depth;
+                }
+                cur.append(c);
+            } else if (c == QLatin1Char(',') && depth == 0) {
                 const QString item = cur.trimmed();
                 if (!item.isEmpty()) {
-                    items.append(item);
+                    parts.append(item);
                 }
                 cur.clear();
             } else {
@@ -285,9 +351,136 @@ QStringList parseInlineYamlArray(const QString& afterColon)
     }
     const QString tail = cur.trimmed();
     if (!tail.isEmpty()) {
-        items.append(tail);
+        parts.append(tail);
+    }
+    return parts;
+}
+
+QStringList parseInlineYamlArray(const QString& afterColon)
+{
+    const QString s = stripYamlInlineComment(afterColon);
+    if (!s.startsWith(QLatin1Char('[')) || !s.endsWith(QLatin1Char(']'))) {
+        return {};
+    }
+    const QString inner = s.mid(1, s.size() - 2).trimmed();
+    if (inner.isEmpty()) {
+        return {};
+    }
+    const QStringList rawParts = splitYamlFlowTopLevel(inner);
+    QStringList items;
+    items.reserve(rawParts.size());
+    for (const QString& part : rawParts) {
+        const QString item = unquoteYamlScalar(part);
+        if (!item.isEmpty()) {
+            items.append(item);
+        }
     }
     return items;
+}
+
+bool splitYamlKeyValue(const QString& text, QString* outKeyLower, QString* outRawValue)
+{
+    QChar quoteChar;
+    qsizetype colonPos = -1;
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        if (!quoteChar.isNull()) {
+            if (quoteChar == QLatin1Char('"')) {
+                if (c == QLatin1Char('\\') && i + 1 < text.size()) {
+                    ++i;
+                } else if (c == QLatin1Char('"')) {
+                    quoteChar = QChar();
+                }
+            } else if (c == QLatin1Char('\'')) {
+                if (i + 1 < text.size() && text.at(i + 1) == QLatin1Char('\'')) {
+                    ++i;
+                } else {
+                    quoteChar = QChar();
+                }
+            }
+        } else {
+            if (c == QLatin1Char('"') || c == QLatin1Char('\'')) {
+                quoteChar = c;
+            } else if (c == QLatin1Char(':')) {
+                if (i + 1 >= text.size() || text.at(i + 1).isSpace()
+                    || text.at(i + 1) == QLatin1Char('[') || text.at(i + 1) == QLatin1Char('{')
+                    || text.at(i + 1) == QLatin1Char('"') || text.at(i + 1) == QLatin1Char('\'')) {
+                    colonPos = i;
+                    break;
+                }
+            }
+        }
+    }
+    if (colonPos <= 0) {
+        return false;
+    }
+    const QString key = unquoteYamlScalar(text.left(colonPos)).trimmed().toLower();
+    if (key.isEmpty()) {
+        return false;
+    }
+    if (outKeyLower) {
+        *outKeyLower = key;
+    }
+    if (outRawValue) {
+        *outRawValue = text.mid(colonPos + 1).trimmed();
+    }
+    return true;
+}
+
+QMap<QString, QString> parseInlineYamlMap(const QString& rawMap)
+{
+    QMap<QString, QString> result;
+    const QString s = stripYamlInlineComment(rawMap);
+    if (!s.startsWith(QLatin1Char('{')) || !s.endsWith(QLatin1Char('}'))) {
+        return result;
+    }
+    const QString inner = s.mid(1, s.size() - 2).trimmed();
+    if (inner.isEmpty()) {
+        return result;
+    }
+    const QStringList entries = splitYamlFlowTopLevel(inner);
+    for (const QString& entry : entries) {
+        QString keyLower;
+        QString rawVal;
+        if (splitYamlKeyValue(entry, &keyLower, &rawVal)) {
+            result.insert(keyLower, rawVal);
+        }
+    }
+    return result;
+}
+
+bool isSequenceLine(const QString& trimmed)
+{
+    return trimmed == QLatin1String("-")
+        || trimmed.startsWith(QLatin1String("- "))
+        || trimmed.startsWith(QLatin1String("-\t"));
+}
+
+QString mapYamlGroupType(const QString& rawType, bool* outSelectable)
+{
+    const QString lower = rawType.trimmed().toLower();
+    if (outSelectable) {
+        *outSelectable = false;
+    }
+    if (lower == QLatin1String("select") || lower == QLatin1String("selector")) {
+        if (outSelectable) {
+            *outSelectable = true;
+        }
+        return QStringLiteral("Selector");
+    }
+    if (lower == QLatin1String("url-test") || lower == QLatin1String("urltest")) {
+        return QStringLiteral("URLTest");
+    }
+    if (lower == QLatin1String("fallback")) {
+        return QStringLiteral("Fallback");
+    }
+    if (lower == QLatin1String("load-balance") || lower == QLatin1String("loadbalance")) {
+        return QStringLiteral("LoadBalance");
+    }
+    if (lower == QLatin1String("relay")) {
+        return QStringLiteral("Relay");
+    }
+    return rawType.trimmed().isEmpty() ? QStringLiteral("Selector") : rawType.trimmed();
 }
 
 QStringList ensureFakeIpFiltersInDnsSection(const QStringList& dnsSectionLines, const QStringList& requiredFilters)
@@ -684,29 +877,14 @@ int countProxiesInYaml(const QString& yamlText)
             }
             if (topKey.compare(QStringLiteral("proxies"), Qt::CaseInsensitive) == 0) {
                 const qsizetype colon = line.indexOf(QLatin1Char(':'));
-                const QString afterColon = (colon >= 0) ? line.mid(colon + 1).trimmed() : QString();
-                if (afterColon.startsWith(QLatin1Char('['))) {
-                    const qsizetype closeIdx = afterColon.lastIndexOf(QLatin1Char(']'));
-                    if (closeIdx <= 1) {
-                        return 0;
-                    }
-                    const QString inner = afterColon.mid(1, closeIdx - 1).trimmed();
+                const QString afterColon = stripYamlInlineComment(
+                    (colon >= 0) ? line.mid(colon + 1) : QString());
+                if (afterColon.startsWith(QLatin1Char('[')) && afterColon.endsWith(QLatin1Char(']'))) {
+                    const QString inner = afterColon.mid(1, afterColon.size() - 2).trimmed();
                     if (inner.isEmpty()) {
                         return 0;
                     }
-                    // Count top-level flow items in inline proxies list
-                    int depth = 0;
-                    int items = 1;
-                    for (const QChar c : inner) {
-                        if (c == QLatin1Char('{') || c == QLatin1Char('[')) {
-                            ++depth;
-                        } else if (c == QLatin1Char('}') || c == QLatin1Char(']')) {
-                            --depth;
-                        } else if (c == QLatin1Char(',') && depth == 0) {
-                            ++items;
-                        }
-                    }
-                    return items;
+                    return static_cast<int>(splitYamlFlowTopLevel(inner).size());
                 }
                 inProxies = true;
             }
@@ -720,7 +898,7 @@ int countProxiesInYaml(const QString& yamlText)
         if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#'))) {
             continue;
         }
-        if (trimmed.startsWith(QLatin1String("- ")) || trimmed == QLatin1String("-")) {
+        if (isSequenceLine(trimmed)) {
             const qsizetype ind = leadingIndent(line);
             if (itemIndent < 0) {
                 itemIndent = ind;
@@ -731,6 +909,363 @@ int countProxiesInYaml(const QString& yamlText)
         }
     }
     return count;
+}
+
+QList<ProxyGroupInfo> parseProfileProxiesFromYaml(const QString& yamlText)
+{
+    const QStringList lines = normalizeNewlines(yamlText).split(QLatin1Char('\n'));
+
+    // Pass 1: parse top-level `proxies:` and `proxy-groups:`
+    QList<QPair<QString, QString>> parsedProxies;
+    QMap<QString, QString> proxyTypeMap;
+
+    struct RawGroup {
+        QString name;
+        QString rawType;
+        QStringList members;
+    };
+    QList<RawGroup> rawGroups;
+
+    auto recordProxy = [&](const QString& name, const QString& type) {
+        const QString n = name.trimmed();
+        if (n.isEmpty()) {
+            return;
+        }
+        const QString t = type.trimmed().isEmpty() ? QStringLiteral("Proxy") : type.trimmed();
+        if (!proxyTypeMap.contains(n)) {
+            parsedProxies.append({n, t});
+        }
+        proxyTypeMap.insert(n, t);
+    };
+
+    enum class Section { None, Proxies, ProxyGroups };
+    Section section = Section::None;
+
+    // State for `proxies:`
+    qsizetype proxyItemIndent = -1;
+    qsizetype proxyKeyIndent = -1;
+    QString curProxyName;
+    QString curProxyType;
+    bool hasCurProxy = false;
+
+    auto flushProxy = [&]() {
+        if (hasCurProxy && !curProxyName.isEmpty()) {
+            recordProxy(curProxyName, curProxyType);
+        }
+        curProxyName.clear();
+        curProxyType.clear();
+        hasCurProxy = false;
+        proxyKeyIndent = -1;
+    };
+
+    // State for `proxy-groups:`
+    qsizetype groupItemIndent = -1;
+    qsizetype groupKeyIndent = -1;
+    bool inGroupMembers = false;
+    RawGroup curGroup;
+    bool hasCurGroup = false;
+
+    auto flushGroup = [&]() {
+        if (hasCurGroup && !curGroup.name.trimmed().isEmpty()) {
+            curGroup.name = curGroup.name.trimmed();
+            rawGroups.append(std::move(curGroup));
+        }
+        curGroup = RawGroup{};
+        hasCurGroup = false;
+        groupKeyIndent = -1;
+        inGroupMembers = false;
+    };
+
+    auto applyProxyField = [&](const QString& keyLower, const QString& rawVal) {
+        if (keyLower == QLatin1String("name")) {
+            curProxyName = unquoteYamlScalar(rawVal);
+        } else if (keyLower == QLatin1String("type")) {
+            curProxyType = unquoteYamlScalar(rawVal);
+        }
+    };
+
+    auto applyGroupField = [&](const QString& keyLower, const QString& rawVal) {
+        if (keyLower == QLatin1String("name")) {
+            curGroup.name = unquoteYamlScalar(rawVal);
+        } else if (keyLower == QLatin1String("type")) {
+            curGroup.rawType = unquoteYamlScalar(rawVal);
+        } else if (keyLower == QLatin1String("proxies")) {
+            const QString cleaned = stripYamlInlineComment(rawVal);
+            if (cleaned.startsWith(QLatin1Char('['))) {
+                const QStringList members = parseInlineYamlArray(cleaned);
+                for (const QString& m : members) {
+                    if (!m.isEmpty()) {
+                        curGroup.members.append(m);
+                    }
+                }
+                inGroupMembers = false;
+            } else {
+                inGroupMembers = true;
+            }
+        }
+    };
+
+    for (const QString& line : lines) {
+        const QString topKey = extractTopLevelKey(line);
+        if (!topKey.isEmpty()) {
+            if (section == Section::Proxies) {
+                flushProxy();
+            } else if (section == Section::ProxyGroups) {
+                flushGroup();
+            }
+
+            if (topKey.compare(QStringLiteral("proxies"), Qt::CaseInsensitive) == 0) {
+                const qsizetype colon = line.indexOf(QLatin1Char(':'));
+                const QString afterColon = stripYamlInlineComment(
+                    (colon >= 0) ? line.mid(colon + 1) : QString());
+                if (afterColon.startsWith(QLatin1Char('[')) && afterColon.endsWith(QLatin1Char(']'))) {
+                    const QString inner = afterColon.mid(1, afterColon.size() - 2).trimmed();
+                    const QStringList flowItems = splitYamlFlowTopLevel(inner);
+                    for (const QString& item : flowItems) {
+                        const QMap<QString, QString> fields = parseInlineYamlMap(item);
+                        recordProxy(
+                            unquoteYamlScalar(fields.value(QStringLiteral("name"))),
+                            unquoteYamlScalar(fields.value(QStringLiteral("type"))));
+                    }
+                    section = Section::None;
+                } else {
+                    section = Section::Proxies;
+                    proxyItemIndent = -1;
+                }
+            } else if (topKey.compare(QStringLiteral("proxy-groups"), Qt::CaseInsensitive) == 0) {
+                const qsizetype colon = line.indexOf(QLatin1Char(':'));
+                const QString afterColon = stripYamlInlineComment(
+                    (colon >= 0) ? line.mid(colon + 1) : QString());
+                if (afterColon.startsWith(QLatin1Char('[')) && afterColon.endsWith(QLatin1Char(']'))) {
+                    const QString inner = afterColon.mid(1, afterColon.size() - 2).trimmed();
+                    const QStringList flowItems = splitYamlFlowTopLevel(inner);
+                    for (const QString& item : flowItems) {
+                        const QMap<QString, QString> fields = parseInlineYamlMap(item);
+                        RawGroup g;
+                        g.name = unquoteYamlScalar(fields.value(QStringLiteral("name"))).trimmed();
+                        g.rawType = unquoteYamlScalar(fields.value(QStringLiteral("type")));
+                        g.members = parseInlineYamlArray(fields.value(QStringLiteral("proxies")));
+                        if (!g.name.isEmpty()) {
+                            rawGroups.append(std::move(g));
+                        }
+                    }
+                    section = Section::None;
+                } else {
+                    section = Section::ProxyGroups;
+                    groupItemIndent = -1;
+                }
+            } else {
+                section = Section::None;
+            }
+            continue;
+        }
+
+        if (section == Section::None) {
+            continue;
+        }
+
+        const QString trimmed = line.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#'))) {
+            continue;
+        }
+        const qsizetype ind = leadingIndent(line);
+
+        if (section == Section::Proxies) {
+            if (isSequenceLine(trimmed) && (proxyItemIndent < 0 || ind == proxyItemIndent)) {
+                flushProxy();
+                if (proxyItemIndent < 0) {
+                    proxyItemIndent = ind;
+                }
+                const QString afterDash = trimmed.mid(1).trimmed();
+                if (afterDash.startsWith(QLatin1Char('{'))) {
+                    const QMap<QString, QString> fields = parseInlineYamlMap(afterDash);
+                    recordProxy(
+                        unquoteYamlScalar(fields.value(QStringLiteral("name"))),
+                        unquoteYamlScalar(fields.value(QStringLiteral("type"))));
+                } else {
+                    hasCurProxy = true;
+                    if (!afterDash.isEmpty()) {
+                        const qsizetype dashPos = line.indexOf(QLatin1Char('-'), ind);
+                        qsizetype kCol = dashPos + 1;
+                        while (kCol < line.size() && line.at(kCol).isSpace()) {
+                            ++kCol;
+                        }
+                        proxyKeyIndent = kCol;
+                        QString k;
+                        QString v;
+                        if (splitYamlKeyValue(afterDash, &k, &v)) {
+                            applyProxyField(k, v);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (hasCurProxy && ind > proxyItemIndent) {
+                if (proxyKeyIndent < 0) {
+                    proxyKeyIndent = ind;
+                }
+                if (ind == proxyKeyIndent) {
+                    QString k;
+                    QString v;
+                    if (splitYamlKeyValue(trimmed, &k, &v)) {
+                        applyProxyField(k, v);
+                    }
+                }
+            }
+            continue;
+        }
+
+        if (section == Section::ProxyGroups) {
+            if (isSequenceLine(trimmed) && (groupItemIndent < 0 || ind == groupItemIndent)) {
+                flushGroup();
+                if (groupItemIndent < 0) {
+                    groupItemIndent = ind;
+                }
+                const QString afterDash = trimmed.mid(1).trimmed();
+                if (afterDash.startsWith(QLatin1Char('{'))) {
+                    const QMap<QString, QString> fields = parseInlineYamlMap(afterDash);
+                    RawGroup g;
+                    g.name = unquoteYamlScalar(fields.value(QStringLiteral("name"))).trimmed();
+                    g.rawType = unquoteYamlScalar(fields.value(QStringLiteral("type")));
+                    g.members = parseInlineYamlArray(fields.value(QStringLiteral("proxies")));
+                    if (!g.name.isEmpty()) {
+                        rawGroups.append(std::move(g));
+                    }
+                } else {
+                    hasCurGroup = true;
+                    if (!afterDash.isEmpty()) {
+                        const qsizetype dashPos = line.indexOf(QLatin1Char('-'), ind);
+                        qsizetype kCol = dashPos + 1;
+                        while (kCol < line.size() && line.at(kCol).isSpace()) {
+                            ++kCol;
+                        }
+                        groupKeyIndent = kCol;
+                        QString k;
+                        QString v;
+                        if (splitYamlKeyValue(afterDash, &k, &v)) {
+                            applyGroupField(k, v);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (!hasCurGroup) {
+                continue;
+            }
+
+            if (groupKeyIndent < 0 && ind > groupItemIndent) {
+                groupKeyIndent = ind;
+            }
+
+            if (inGroupMembers) {
+                if (ind >= groupKeyIndent && isSequenceLine(trimmed)) {
+                    const QString member = unquoteYamlScalar(trimmed.mid(1));
+                    if (!member.isEmpty()) {
+                        curGroup.members.append(member);
+                    }
+                    continue;
+                }
+                if (ind <= groupKeyIndent && !isSequenceLine(trimmed)) {
+                    inGroupMembers = false;
+                } else {
+                    continue;
+                }
+            }
+
+            if (groupKeyIndent >= 0 && ind == groupKeyIndent) {
+                QString k;
+                QString v;
+                if (splitYamlKeyValue(trimmed, &k, &v)) {
+                    applyGroupField(k, v);
+                }
+            }
+        }
+    }
+
+    if (section == Section::Proxies) {
+        flushProxy();
+    } else if (section == Section::ProxyGroups) {
+        flushGroup();
+    }
+
+    // Pass 2: build group type map for nested group member resolution
+    QMap<QString, QString> groupTypeMap;
+    for (const RawGroup& rg : rawGroups) {
+        bool sel = false;
+        groupTypeMap.insert(rg.name, mapYamlGroupType(rg.rawType, &sel));
+    }
+
+    auto resolveMemberType = [&](const QString& memberName) -> QString {
+        const auto pIt = proxyTypeMap.constFind(memberName);
+        if (pIt != proxyTypeMap.constEnd()) {
+            return pIt.value();
+        }
+        const auto gIt = groupTypeMap.constFind(memberName);
+        if (gIt != groupTypeMap.constEnd()) {
+            return gIt.value();
+        }
+        if (memberName.compare(QLatin1String("DIRECT"), Qt::CaseInsensitive) == 0) {
+            return QStringLiteral("Direct");
+        }
+        if (memberName.compare(QLatin1String("REJECT"), Qt::CaseInsensitive) == 0
+            || memberName.compare(QLatin1String("REJECT-DROP"), Qt::CaseInsensitive) == 0) {
+            return QStringLiteral("Reject");
+        }
+        return QStringLiteral("Proxy");
+    };
+
+    QList<ProxyGroupInfo> result;
+    result.reserve(rawGroups.size());
+
+    for (const RawGroup& rg : rawGroups) {
+        ProxyGroupInfo group;
+        group.name = rg.name;
+        group.type = mapYamlGroupType(rg.rawType, &group.selectable);
+        group.nodes.reserve(rg.members.size());
+
+        for (qsizetype i = 0; i < rg.members.size(); ++i) {
+            const QString& memberName = rg.members.at(i);
+            ProxyNodeInfo node;
+            node.name = memberName;
+            node.type = resolveMemberType(memberName);
+            node.delayMs = -1;
+            node.alive = true;
+            node.selected = (i == 0);
+            group.nodes.append(std::move(node));
+        }
+
+        if (!group.nodes.isEmpty()) {
+            group.current = group.nodes.first().name;
+        }
+        result.append(std::move(group));
+    }
+
+    // Fallback: synthesize a Selector group containing all proxies when YAML has `proxies:` but no `proxy-groups:`
+    if (result.isEmpty() && !parsedProxies.isEmpty()) {
+        ProxyGroupInfo allGroup;
+        allGroup.name = QStringLiteral("订阅全部节点");
+        allGroup.type = QStringLiteral("Selector");
+        allGroup.selectable = true;
+        allGroup.nodes.reserve(parsedProxies.size());
+
+        for (qsizetype i = 0; i < parsedProxies.size(); ++i) {
+            ProxyNodeInfo node;
+            node.name = parsedProxies.at(i).first;
+            node.type = parsedProxies.at(i).second;
+            node.delayMs = -1;
+            node.alive = true;
+            node.selected = (i == 0);
+            allGroup.nodes.append(std::move(node));
+        }
+        if (!allGroup.nodes.isEmpty()) {
+            allGroup.current = allGroup.nodes.first().name;
+        }
+        result.append(std::move(allGroup));
+    }
+
+    return result;
 }
 
 QString buildDefaultTemplateProfileYaml()

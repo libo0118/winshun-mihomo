@@ -356,6 +356,7 @@ QJsonObject SideRouterAnchor::toJson() const
         {QStringLiteral("host"), host},
         {QStringLiteral("proxyPort"), clampPort(proxyPort, 7890)},
         {QStringLiteral("apiPort"), clampPort(apiPort, 9090)},
+        {QStringLiteral("apiSecret"), apiSecret},
         {QStringLiteral("gatewayMac"), gatewayMac},
         {QStringLiteral("ssid"), ssid},
         {QStringLiteral("enabled"), enabled},
@@ -369,6 +370,7 @@ SideRouterAnchor SideRouterAnchor::fromJson(const QJsonObject& obj)
     a.host = readString(obj, QStringLiteral("host")).trimmed();
     a.proxyPort = clampPort(readInt(obj, QStringLiteral("proxyPort"), 7890), 7890);
     a.apiPort = clampPort(readInt(obj, QStringLiteral("apiPort"), 9090), 9090);
+    a.apiSecret = readString(obj, QStringLiteral("apiSecret")).trimmed();
     a.gatewayMac = readString(obj, QStringLiteral("gatewayMac")).trimmed();
     a.ssid = readString(obj, QStringLiteral("ssid")).trimmed();
     a.enabled = readBool(obj, QStringLiteral("enabled"), true);
@@ -382,6 +384,7 @@ QVariantMap SideRouterAnchor::toVariantMap() const
         {QStringLiteral("host"), host},
         {QStringLiteral("proxyPort"), clampPort(proxyPort, 7890)},
         {QStringLiteral("apiPort"), clampPort(apiPort, 9090)},
+        {QStringLiteral("apiSecret"), apiSecret},
         {QStringLiteral("gatewayMac"), gatewayMac},
         {QStringLiteral("ssid"), ssid},
         {QStringLiteral("enabled"), enabled},
@@ -395,6 +398,7 @@ SideRouterAnchor SideRouterAnchor::fromVariantMap(const QVariantMap& map)
     a.host = map.value(QStringLiteral("host")).toString().trimmed();
     a.proxyPort = clampPort(readVariantInt(map, QStringLiteral("proxyPort"), 7890), 7890);
     a.apiPort = clampPort(readVariantInt(map, QStringLiteral("apiPort"), 9090), 9090);
+    a.apiSecret = map.value(QStringLiteral("apiSecret")).toString().trimmed();
     a.gatewayMac = map.value(QStringLiteral("gatewayMac")).toString().trimmed();
     a.ssid = map.value(QStringLiteral("ssid")).toString().trimmed();
     a.enabled = readVariantBool(map, QStringLiteral("enabled"), true);

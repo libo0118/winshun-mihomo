@@ -1016,7 +1016,16 @@ Item {
                                     Text {
                                         visible: controller.connectionModel.count === 0
                                         anchors.centerIn: parent
-                                        text: controller.coreRunning ? "当前暂无活跃代理连接" : "本机内核处于待机状态（旁路由或未启动）"
+                                        width: Math.max(120, parent.width - 24)
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.WordWrap
+                                        text: controller.coreRunning
+                                            ? "当前暂无活跃代理连接"
+                                            : (controller.hasGatewaySource
+                                                ? (String(controller.proxyApiError || "").length > 0
+                                                    ? ("旁路由连接拉取受限：" + controller.proxyApiError)
+                                                    : "当前由旁路由托管流量，暂无活跃连接记录")
+                                                : "本机内核处于待机状态（旁路由或未启动）")
                                         color: theme.faint
                                         font.pixelSize: theme.fontSizeSmall
                                     }
@@ -1251,6 +1260,24 @@ Item {
                                     boldText: true
                                 }
 
+                                UiControls.MhBadge {
+                                    visible: controller.effectiveProxySource === "gateway"
+                                        || controller.effectiveProxySource === "local_live"
+                                        || controller.effectiveProxySource === "local_preview"
+                                    labelText: controller.effectiveProxySource === "gateway"
+                                        ? "旁路由"
+                                        : (controller.effectiveProxySource === "local_live" ? "本机" : "订阅预览")
+                                    badgeHeight: 19
+                                    horizontalPad: 6
+                                    boldText: true
+                                    bgColor: controller.effectiveProxySource === "gateway"
+                                        ? theme.infoBg
+                                        : (controller.effectiveProxySource === "local_live" ? theme.successBg : theme.warningBg)
+                                    textColor: controller.effectiveProxySource === "gateway"
+                                        ? theme.infoText
+                                        : (controller.effectiveProxySource === "local_live" ? theme.successText : theme.warningText)
+                                }
+
                                 Item { Layout.fillWidth: true }
 
                                 UiControls.MhButton {
@@ -1265,15 +1292,31 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
 
-                                Text {
+                                ColumnLayout {
                                     visible: controller.proxyGroupModel.count === 0
                                     anchors.centerIn: parent
-                                    width: parent.width - 16
-                                    horizontalAlignment: Text.AlignHCenter
-                                    wrapMode: Text.WordWrap
-                                    text: "核心启动或连上旁路由 API 后显示策略组"
-                                    color: theme.faint
-                                    font.pixelSize: theme.fontSizeCaption
+                                    width: Math.max(120, parent.width - 16)
+                                    spacing: 8
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.WordWrap
+                                        text: String(controller.proxyApiError || "").length > 0
+                                            ? controller.proxyApiError
+                                            : "核心启动或连上旁路由 API 后显示策略组"
+                                        color: String(controller.proxyApiError || "").length > 0 ? theme.danger : theme.faint
+                                        font.pixelSize: theme.fontSizeCaption
+                                    }
+
+                                    UiControls.MhButton {
+                                        visible: String(controller.proxyApiError || "").length > 0
+                                        Layout.alignment: Qt.AlignHCenter
+                                        compact: true
+                                        tonalStyle: true
+                                        text: "填写 API Secret"
+                                        onClicked: dashRoot.navigateRequested(3)
+                                    }
                                 }
 
                                 ListView {

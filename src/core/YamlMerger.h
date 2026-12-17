@@ -27,6 +27,7 @@ struct RuntimeConfigRequest {
 QString generateL2RelayConfig(const RuntimeConfigRequest& req);
 QString mergeL3RuntimeConfig(const QString& baseProfileYaml, const RuntimeConfigRequest& req);
 int countProxiesInYaml(const QString& yamlText);
+QList<ProxyGroupInfo> parseProfileProxiesFromYaml(const QString& yamlText);
 QString buildDefaultTemplateProfileYaml();
 
 } // namespace mh

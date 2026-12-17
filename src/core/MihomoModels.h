@@ -47,6 +47,7 @@ struct SideRouterAnchor {
     QString host;
     int proxyPort = 7890;
     int apiPort = 9090;
+    QString apiSecret;
     QString gatewayMac;
     QString ssid;
     bool enabled = true;

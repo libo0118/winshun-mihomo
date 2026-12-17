@@ -428,6 +428,32 @@ void testModelsFormattingAndSerialization()
     const mh::AdaptiveSettings fromVm = mh::AdaptiveSettings::fromVariantMap(varMap);
     MH_ASSERT(fromVm == cfg);
 
+    // SideRouterAnchor apiSecret JSON / VariantMap round-trip & legacy compatibility
+    mh::SideRouterAnchor anchor;
+    anchor.name = QStringLiteral("gw-test");
+    anchor.host = QStringLiteral("192.168.10.252");
+    anchor.proxyPort = 7890;
+    anchor.apiPort = 9090;
+    anchor.apiSecret = QStringLiteral("anchor-secret-123");
+    anchor.gatewayMac = QStringLiteral("cc:d8:43:c7:5d:8d");
+    anchor.ssid = QStringLiteral("LabWifi");
+    anchor.enabled = true;
+
+    const QJsonObject anchorJson = anchor.toJson();
+    MH_ASSERT(anchorJson.value(QStringLiteral("apiSecret")).toString() == QLatin1String("anchor-secret-123"));
+    MH_ASSERT(mh::SideRouterAnchor::fromJson(anchorJson) == anchor);
+    MH_ASSERT(mh::SideRouterAnchor::fromVariantMap(anchor.toVariantMap()) == anchor);
+
+    const QJsonObject legacyAnchorJson{
+        {QStringLiteral("name"), QStringLiteral("legacy-gw")},
+        {QStringLiteral("host"), QStringLiteral("192.168.6.252")},
+        {QStringLiteral("proxyPort"), 7890},
+        {QStringLiteral("apiPort"), 9090},
+    };
+    const mh::SideRouterAnchor legacyAnchor = mh::SideRouterAnchor::fromJson(legacyAnchorJson);
+    MH_ASSERT(legacyAnchor.name == QLatin1String("legacy-gw"));
+    MH_ASSERT(legacyAnchor.apiSecret.isEmpty());
+
     // ProfileEntry JSON array round-trip
     mh::ProfileEntry p;
     p.id = QStringLiteral("prof-1");
@@ -450,6 +476,119 @@ void testModelsFormattingAndSerialization()
     MH_ASSERT(overrides.contains(QStringLiteral("127.0.0.1")) || overrides.contains(QStringLiteral("localhost")));
 }
 
+void testParseProfileProxiesFromYaml()
+{
+    // 1. 0-indent block-style proxies + proxy-groups (emoji/Chinese names, nested groups, DIRECT/REJECT, all group types)
+    const QString zeroIndentYaml = QStringLiteral(R"(mixed-port: 7890
+proxies:
+- name: "🇭🇰 香港节点 01"
+  type: vless
+  server: hk1.example.com
+  port: 443
+- name: "🇯🇵 日本高速"
+  type: hysteria2
+  server: jp1.example.com
+  port: 443
+- name: "🇺🇸 美国专线"
+  type: trojan
+  server: us1.example.com
+  port: 443
+proxy-groups:
+- name: "🚀 节点选择"
+  type: select
+  proxies:
+  - "⚡ 自动选择"
+  - "🇭🇰 香港节点 01"
+  - DIRECT
+  - REJECT
+- name: "⚡ 自动选择"
+  type: url-test
+  url: https://www.gstatic.com/generate_204
+  interval: 300
+  proxies:
+  - "🇭🇰 香港节点 01"
+  - "🇯🇵 日本高速"
+- name: "🛟 故障转移"
+  type: fallback
+  proxies:
+  - "🇯🇵 日本高速"
+  - "🇺🇸 美国专线"
+- name: "⚖️ 负载均衡"
+  type: load-balance
+  proxies:
+  - "🇭🇰 香港节点 01"
+  - "🇺🇸 美国专线"
+)");
+
+    MH_ASSERT(mh::countProxiesInYaml(zeroIndentYaml) == 3);
+    const QList<mh::ProxyGroupInfo> g0 = mh::parseProfileProxiesFromYaml(zeroIndentYaml);
+    MH_ASSERT_MSG(g0.size() == 4, QString::number(g0.size()));
+    if (g0.size() == 4) {
+        MH_ASSERT(g0.at(0).name == QStringLiteral("🚀 节点选择"));
+        MH_ASSERT(g0.at(0).type == QLatin1String("Selector"));
+        MH_ASSERT(g0.at(0).selectable);
+        MH_ASSERT(g0.at(0).current == QStringLiteral("⚡ 自动选择"));
+        MH_ASSERT(g0.at(0).nodes.size() == 4);
+        MH_ASSERT(g0.at(0).nodes.at(0).selected);
+        MH_ASSERT(g0.at(0).nodes.at(1).name == QStringLiteral("🇭🇰 香港节点 01"));
+        MH_ASSERT(g0.at(0).nodes.at(1).type.compare(QStringLiteral("vless"), Qt::CaseInsensitive) == 0);
+        MH_ASSERT(!g0.at(0).nodes.at(1).selected);
+        MH_ASSERT(g0.at(0).nodes.at(2).type == QLatin1String("Direct"));
+        MH_ASSERT(g0.at(0).nodes.at(3).type == QLatin1String("Reject"));
+
+        MH_ASSERT(g0.at(1).type == QLatin1String("URLTest"));
+        MH_ASSERT(g0.at(2).type == QLatin1String("Fallback"));
+        MH_ASSERT(g0.at(3).type == QLatin1String("LoadBalance"));
+    }
+
+    // 2. 2-space indent + flow-style proxy items and flow-style proxies: [HK-01, DIRECT]
+    const QString flowYaml = QStringLiteral(R"(proxies:
+  - {name: "HK-01", type: ss, server: hk.example.com, port: 443, cipher: aes-128-gcm, password: demo}
+  - {name: "SG-01", type: vmess, server: sg.example.com, port: 443}
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies: [HK-01, SG-01, DIRECT]
+)");
+
+    MH_ASSERT(mh::countProxiesInYaml(flowYaml) == 2);
+    const QList<mh::ProxyGroupInfo> gFlow = mh::parseProfileProxiesFromYaml(flowYaml);
+    MH_ASSERT_MSG(gFlow.size() == 1, QString::number(gFlow.size()));
+    if (!gFlow.isEmpty()) {
+        MH_ASSERT(gFlow.at(0).name == QLatin1String("PROXY"));
+        MH_ASSERT(gFlow.at(0).type == QLatin1String("Selector"));
+        MH_ASSERT(gFlow.at(0).selectable);
+        MH_ASSERT(gFlow.at(0).nodes.size() == 3);
+        MH_ASSERT(gFlow.at(0).nodes.at(0).name == QLatin1String("HK-01"));
+        MH_ASSERT(gFlow.at(0).nodes.at(0).type.compare(QStringLiteral("ss"), Qt::CaseInsensitive) == 0);
+        MH_ASSERT(gFlow.at(0).nodes.at(0).selected);
+        MH_ASSERT(gFlow.at(0).nodes.at(2).type == QLatin1String("Direct"));
+    }
+
+    // 3. Only proxies without proxy-groups -> synthesize "订阅全部节点" Selector group
+    const QString noGroupsYaml = QStringLiteral(R"(proxies:
+- name: "Node-A"
+  type: trojan
+  server: a.example.com
+  port: 443
+- name: "Node-B"
+  type: ss
+  server: b.example.com
+  port: 443
+)");
+
+    MH_ASSERT(mh::countProxiesInYaml(noGroupsYaml) == 2);
+    const QList<mh::ProxyGroupInfo> gSyn = mh::parseProfileProxiesFromYaml(noGroupsYaml);
+    MH_ASSERT_MSG(gSyn.size() == 1, QString::number(gSyn.size()));
+    if (!gSyn.isEmpty()) {
+        MH_ASSERT(gSyn.at(0).name == QStringLiteral("订阅全部节点"));
+        MH_ASSERT(gSyn.at(0).type == QLatin1String("Selector"));
+        MH_ASSERT(gSyn.at(0).selectable);
+        MH_ASSERT(gSyn.at(0).nodes.size() == 2);
+        MH_ASSERT(gSyn.at(0).current == QLatin1String("Node-A"));
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -461,6 +600,7 @@ int main(int argc, char* argv[])
     testAdaptiveDecisionMatrix();
     testYamlGenerationAndMerging();
     testModelsFormattingAndSerialization();
+    testParseProfileProxiesFromYaml();
 
     if (g_failures > 0) {
         std::cerr << "CoreTests FAILED with " << g_failures << " failure(s).\n";
